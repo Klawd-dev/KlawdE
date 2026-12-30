@@ -1,0 +1,8 @@
+# KlawdE Baseline Profile rules (cold start & critical Compose paths)
+HSPLcom/example/KlawdEApp;-><init>()V
+HSPLcom/example/KlawdEApp;->onCreate()V
+HSPLcom/example/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/example/data/local/KlawdEDatabase$Companion;->getInstance(Landroid/content/Context;)Lcom/example/data/local/KlawdEDatabase;
+HSPLcom/example/feature/schedule/ScheduleViewModel;-><init>(Lcom/example/data/repository/ScheduleRepository;Lcom/example/data/local/AppPreferences;)V
+HSPLcom/example/feature/schedule/TodayScheduleScreenKt;->TodayScheduleScreen(Lcom/example/feature/schedule/ScheduleViewModel;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+HSPLcom/example/ui/theme/ThemeKt;->KlawdETheme(ZZZLcom/example/ui/theme/ThemePalette;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;II)V

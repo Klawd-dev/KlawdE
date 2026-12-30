@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KlawdE</string>
+    <string name="nav_today">Сегодня</string>
+    <string name="nav_homework">ДЗ</string>
+    <string name="nav_grades">Оценки</string>
+    <string name="nav_profile">Профиль</string>
+    <string name="cd_refresh_schedule">Обновить расписание</string>
+    <string name="cd_bell_schedule">Расписание звонков</string>
+    <string name="cd_sync_status">Статус синхронизации</string>
+    <string name="cd_profile_avatar">Профиль ученика</string>
+    <string name="cd_close_sheet">Закрыть</string>
+    <string name="cd_copy_homework">Скопировать домашнее задание</string>
+    <string name="cd_mark_done">Отметить задание выполненным</string>
+    <string name="cd_lesson_expanded">Детали урока</string>
+    <string name="demo_mode_badge">ДЕМО</string>
+    <string name="today_label">Сегодня</string>
+    <string name="week_schedule_label">Расписание</string>
+    <string name="bell_schedule_title">Расписание звонков</string>
+    <string name="no_lessons_title">Уроков нет</string>
+    <string name="no_lessons_subtitle">Можно отдохнуть, почитать или закрыть хвосты по ДЗ</string>
+    <string name="offline_saved_banner">Офлайн-режим • показаны локальные данные</string>
+    <string name="lesson_cancelled">Отменён</string>
+    <string name="lesson_substituted">Замена</string>
+    <string name="lesson_current">Идёт сейчас</string>
+    <string name="lesson_next">Следующий</string>
+    <string name="copied_snackbar">ДЗ скопировано</string>
+    <string name="synced_snackbar">Расписание обновлено</string>
+    <string name="iteration_placeholder_hw_title">Домашние задания</string>
+    <string name="iteration_placeholder_grades_title">Оценки и аналитика</string>
+    <string name="iteration_placeholder_profile_title">Профиль и Москвёнок</string>
+    <string name="iteration_placeholder_body">Экран запланирован на следующую итерацию. Напишите «дальше», чтобы продолжить сборку.</string>
+    <string name="widget_description">Следующий урок, кабинет и средний балл KlawdE</string>
+</resources>

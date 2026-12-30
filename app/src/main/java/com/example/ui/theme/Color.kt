@@ -1,0 +1,195 @@
+package com.example.ui.theme
+
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+
+enum class ThemePalette(val displayName: String) {
+    VOLT_INDIGO("Индиго Вольт"),
+    OCEAN_MINT("Океан Мята"),
+    CORAL_SUNSET("Коралл Закат"),
+}
+
+@Immutable
+data class SemanticGradeColors(
+    val grade5Container: Color,
+    val grade5Content: Color,
+    val grade4Container: Color,
+    val grade4Content: Color,
+    val grade3Container: Color,
+    val grade3Content: Color,
+    val grade2Container: Color,
+    val grade2Content: Color,
+    val liveAccent: Color,
+    val onLiveAccent: Color,
+    val substitutedContainer: Color,
+    val substitutedContent: Color,
+    val cancelledContainer: Color,
+    val cancelledContent: Color,
+)
+
+// --- Volt Indigo Palette (Signature KlawdE) ---
+val VoltIndigoDark = darkColorScheme(
+    primary = Color(0xFFA0B0FF),
+    onPrimary = Color(0xFF0A1B6E),
+    primaryContainer = Color(0xFF23327A),
+    onPrimaryContainer = Color(0xFFDEE3FF),
+    secondary = Color(0xFFC4F135),
+    onSecondary = Color(0xFF1D2B00),
+    secondaryContainer = Color(0xFF2C3B00),
+    onSecondaryContainer = Color(0xFFDFF988),
+    tertiary = Color(0xFFFFB4AB),
+    onTertiary = Color(0xFF561E19),
+    tertiaryContainer = Color(0xFF73332D),
+    onTertiaryContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF0E1018),
+    onBackground = Color(0xFFECEDF6),
+    surface = Color(0xFF0E1018),
+    onSurface = Color(0xFFECEDF6),
+    surfaceVariant = Color(0xFF202432),
+    onSurfaceVariant = Color(0xFFA9AFC2),
+    surfaceContainerLowest = Color(0xFF080A0F),
+    surfaceContainerLow = Color(0xFF141722),
+    surfaceContainer = Color(0xFF191D2A),
+    surfaceContainerHigh = Color(0xFF212636),
+    surfaceContainerHighest = Color(0xFF2A3042),
+    outline = Color(0xFF42485E),
+    outlineVariant = Color(0xFF272C3D),
+    error = Color(0xFFFF6B6B),
+    onError = Color(0xFF4A0A0A),
+    errorContainer = Color(0xFF6B1414),
+    onErrorContainer = Color(0xFFFFDAD6),
+)
+
+val VoltIndigoLight = lightColorScheme(
+    primary = Color(0xFF3950D8),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE0E5FF),
+    onPrimaryContainer = Color(0xFF091A6B),
+    secondary = Color(0xFF4B6D00),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFDAFA7B),
+    onSecondaryContainer = Color(0xFF152200),
+    tertiary = Color(0xFFB33A3A),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFDAD6),
+    onTertiaryContainer = Color(0xFF410002),
+    background = Color(0xFFF3F5FC),
+    onBackground = Color(0xFF131620),
+    surface = Color(0xFFF3F5FC),
+    onSurface = Color(0xFF131620),
+    surfaceVariant = Color(0xFFE1E5F2),
+    onSurfaceVariant = Color(0xFF4A5066),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFAFBFD),
+    surfaceContainer = Color(0xFFEEF1FA),
+    surfaceContainerHigh = Color(0xFFE5E9F5),
+    surfaceContainerHighest = Color(0xFFDCE1F0),
+    outline = Color(0xFF7B8199),
+    outlineVariant = Color(0xFFD0D5E6),
+    error = Color(0xFFC62828),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+)
+
+// --- Ocean Mint Palette ---
+val OceanMintDark = darkColorScheme(
+    primary = Color(0xFF64E6CE),
+    onPrimary = Color(0xFF003730),
+    primaryContainer = Color(0xFF005046),
+    onPrimaryContainer = Color(0xFFA8F7E6),
+    secondary = Color(0xFF9ACBFF),
+    onSecondary = Color(0xFF003258),
+    secondaryContainer = Color(0xFF00497D),
+    onSecondaryContainer = Color(0xFFD1E4FF),
+    tertiary = Color(0xFFFFCC78),
+    onTertiary = Color(0xFF422C00),
+    background = Color(0xFF0B1112),
+    onBackground = Color(0xFFE8F1F0),
+    surface = Color(0xFF0B1112),
+    onSurface = Color(0xFFE8F1F0),
+    surfaceVariant = Color(0xFF1C2729),
+    onSurfaceVariant = Color(0xFFA2B5B4),
+    surfaceContainerLowest = Color(0xFF060A0A),
+    surfaceContainerLow = Color(0xFF11191B),
+    surfaceContainer = Color(0xFF162022),
+    surfaceContainerHigh = Color(0xFF1E2B2E),
+    surfaceContainerHighest = Color(0xFF27363A),
+    outline = Color(0xFF3E5254),
+    outlineVariant = Color(0xFF233234),
+)
+
+// --- Coral Sunset Palette ---
+val CoralSunsetDark = darkColorScheme(
+    primary = Color(0xFFFFA58A),
+    onPrimary = Color(0xFF561808),
+    primaryContainer = Color(0xFF7B2B15),
+    onPrimaryContainer = Color(0xFFFFDBD0),
+    secondary = Color(0xFFF6C96D),
+    onSecondary = Color(0xFF3F2E00),
+    secondaryContainer = Color(0xFF5A4300),
+    onSecondaryContainer = Color(0xFFFFDF9B),
+    tertiary = Color(0xFFBCB4FF),
+    onTertiary = Color(0xFF241B66),
+    background = Color(0xFF120E0E),
+    onBackground = Color(0xFFF4ECEB),
+    surface = Color(0xFF120E0E),
+    onSurface = Color(0xFFF4ECEB),
+    surfaceVariant = Color(0xFF2A2120),
+    onSurfaceVariant = Color(0xFFC0ABA8),
+    surfaceContainerLowest = Color(0xFF0A0707),
+    surfaceContainerLow = Color(0xFF191414),
+    surfaceContainer = Color(0xFF201A19),
+    surfaceContainerHigh = Color(0xFF2A2221),
+    surfaceContainerHighest = Color(0xFF352B29),
+    outline = Color(0xFF564644),
+    outlineVariant = Color(0xFF342A28),
+)
+
+val DarkGradeColors = SemanticGradeColors(
+    grade5Container = Color(0xFF123824),
+    grade5Content = Color(0xFF6EF2A4),
+    grade4Container = Color(0xFF152E4D),
+    grade4Content = Color(0xFF7CC0FF),
+    grade3Container = Color(0xFF423008),
+    grade3Content = Color(0xFFFFD166),
+    grade2Container = Color(0xFF4A1818),
+    grade2Content = Color(0xFFFF8A8A),
+    liveAccent = Color(0xFFC4F135),
+    onLiveAccent = Color(0xFF152100),
+    substitutedContainer = Color(0xFF3A2C0A),
+    substitutedContent = Color(0xFFFFD26A),
+    cancelledContainer = Color(0xFF3A1A1D),
+    cancelledContent = Color(0xFFFF969E),
+)
+
+val LightGradeColors = SemanticGradeColors(
+    grade5Container = Color(0xFFD6F7E2),
+    grade5Content = Color(0xFF0A5C2E),
+    grade4Container = Color(0xFFD7EBFF),
+    grade4Content = Color(0xFF0C4887),
+    grade3Container = Color(0xFFFFF0C2),
+    grade3Content = Color(0xFF6F4B00),
+    grade2Container = Color(0xFFFFDFDF),
+    grade2Content = Color(0xFF8A1818),
+    liveAccent = Color(0xFFC4F135),
+    onLiveAccent = Color(0xFF152100),
+    substitutedContainer = Color(0xFFFFECC2),
+    substitutedContent = Color(0xFF6E4700),
+    cancelledContainer = Color(0xFFFFE0E3),
+    cancelledContent = Color(0xFF871B24),
+)
+
+fun ColorScheme.toAmoled(): ColorScheme = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0E1015),
+    surfaceContainer = Color(0xFF14171F),
+    surfaceContainerHigh = Color(0xFF1C202B),
+    surfaceContainerHighest = Color(0xFF252A38),
+    outlineVariant = Color(0xFF232734),
+)
