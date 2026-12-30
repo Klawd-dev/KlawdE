@@ -60,6 +60,7 @@ import com.example.R
 import com.example.data.remote.MeshApiConfig
 import com.example.feature.profile.components.ManualTokenSheet
 import com.example.feature.profile.components.MeshWebViewAuthSheet
+import com.example.ui.components.LocalArtworkBackdrop
 import com.example.ui.theme.LocalGradeColors
 import kotlinx.coroutines.launch
 
@@ -82,16 +83,24 @@ fun AuthGateScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        colors.primaryContainer.copy(alpha = 0.28f),
-                        colors.background,
-                        colors.background,
+            .background(Color(0xFF07080D)),
+    ) {
+        LocalArtworkBackdrop(
+            resId = R.drawable.img_widget_aurora_lime_1798625734691,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF06070C).copy(alpha = 0.28f),
+                            Color(0xFF06070C).copy(alpha = 0.72f),
+                        ),
                     ),
                 ),
-            ),
-    ) {
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()

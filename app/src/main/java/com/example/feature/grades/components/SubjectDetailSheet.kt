@@ -1,6 +1,7 @@
 package com.example.feature.grades.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,8 +46,12 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.example.R
 import com.example.feature.grades.SimulatedGrade
 import com.example.feature.grades.SubjectSummaryUi
+import com.example.ui.components.LocalArtworkBackdrop
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularGradeBadgeStyle
 import com.example.ui.theme.TabularTimerStyle
@@ -75,57 +80,96 @@ fun SubjectDetailBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = colors.surfaceContainerLow,
+        containerColor = Color(0xFF0A0C14),
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         modifier = Modifier.testTag("subject_detail_sheet"),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 640.dp)
+                .heightIn(max = 650.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            // Cobalt Wave Glass Hero Banner
+            val bannerShape = RoundedCornerShape(28.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(bannerShape)
+                    .background(Color(0xFF06080E))
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.24f), Color(0xFF3B66FF).copy(alpha = 0.25f), Color.White.copy(alpha = 0.05f)),
+                        ),
+                        shape = bannerShape,
+                    ),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = subject.subject,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = "Средний ${subject.arithmeticFormatted} • Взвеш. ${subject.weightedFormatted}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-
-                // Live simulated final mark badge
-                val (finalBg, finalFg) = gradeColors(simulatedFinal, semantic)
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = finalBg,
+                LocalArtworkBackdrop(
+                    resId = R.drawable.img_grades_cobalt_wave_1798625733516,
+                    modifier = Modifier.matchParentSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFF05070D).copy(alpha = 0.68f), Color(0xFF05070D).copy(alpha = 0.22f)),
+                            ),
+                        ),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "КАЛЬКУЛЯТОР БАЛЛА",
+                            style = TabularTimerStyle.copy(fontSize = 10.sp, letterSpacing = 1.3.sp),
+                            color = Color(0xFF9FB2FF),
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = subject.subject,
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Сред. ${subject.arithmeticFormatted} • Взвеш. ${subject.weightedFormatted}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    val (finalBg, finalFg) = gradeColors(simulatedFinal, semantic)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = finalBg,
+                        modifier = Modifier.border(1.dp, finalFg.copy(alpha = 0.35f), RoundedCornerShape(20.dp)),
                     ) {
-                        Text(
-                            text = if (simulatedFinal > 0) simulatedFinal.toString() else "—",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = finalFg,
-                        )
-                        Text(
-                            text = simulatedWeightedFormatted,
-                            style = TabularTimerStyle.copy(fontSize = 11.5.sp),
-                            color = finalFg.copy(alpha = 0.85f),
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = if (simulatedFinal > 0) simulatedFinal.toString() else "—",
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = finalFg,
+                            )
+                            Text(
+                                text = simulatedWeightedFormatted,
+                                style = TabularTimerStyle.copy(fontSize = 11.5.sp),
+                                color = finalFg.copy(alpha = 0.85f),
+                            )
+                        }
                     }
                 }
             }
@@ -163,8 +207,16 @@ fun SubjectDetailBottomSheet(
             // Interactive "What-If" Calculator Card
             Surface(
                 shape = RoundedCornerShape(26.dp),
-                color = colors.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
+                color = colors.surfaceContainer.copy(alpha = 0.90f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f)),
+                        ),
+                        shape = RoundedCornerShape(26.dp),
+                    ),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(

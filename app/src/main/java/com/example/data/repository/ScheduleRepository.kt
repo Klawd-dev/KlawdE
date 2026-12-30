@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -36,8 +37,10 @@ class ScheduleRepository(
     private val dao: MeshDao,
     private val remote: MeshRemoteDataSource,
     private val prefs: AppPreferences,
+    private val onDataChanged: suspend () -> Unit = {},
 ) {
     private val bootstrapMutex = Mutex()
+    private val campusCache = kotlinx.coroutines.flow.MutableStateFlow<Map<String, CampusSnapshot>>(emptyMap())
 
     fun observeActiveProfile(): Flow<ProfileEntity?> = dao.observeActiveProfile()
 
@@ -54,6 +57,15 @@ class ScheduleRepository(
     suspend fun getLocalHomeworkOverrides(profileId: String) = dao.getLocalHomeworkOverrides(profileId)
 
     fun observeBellSlots(): Flow<List<BellSlotEntity>> = dao.observeBellSlots()
+
+    fun observeBillingSynced(profileId: String): Flow<Boolean> =
+        dao.observeSyncMeta("billing:$profileId").map { it != null }
+
+    fun observeCampusSnapshot(profileId: String): Flow<CampusSnapshot> =
+        campusCache.map { it[profileId] ?: CampusSnapshot() }
+
+    suspend fun getAuthCredentials(): Pair<String?, String?> =
+        prefs.getDecryptedToken() to prefs.getDecryptedCookies()
 
     fun observeDaySchedule(profileId: String, dateIso: String): Flow<DayScheduleSnapshot> {
         return combine(
@@ -156,8 +168,9 @@ class ScheduleRepository(
                             toIso = anchorDateIso,
                         )
                         if (billing is RemoteResult.Success && billing.data.balanceRub != null) {
-                            dao.updateProfileBalance(activeId, billing.data.balanceRub)
+                            markBillingSynced(activeId, billing.data.balanceRub)
                         }
+                        runCatching { onDataChanged() }
 
                         outcome
                     }
@@ -249,7 +262,17 @@ class ScheduleRepository(
 
             recalculateAndSaveAverage(realId)
 
+            val billingRes = remote.fetchBilling(
+                profileId = realId,
+                fromIso = DateUtil.addDays(anchorDateIso, -30),
+                toIso = anchorDateIso,
+            )
+            if (billingRes is RemoteResult.Success && billingRes.data.balanceRub != null) {
+                markBillingSynced(realId, billingRes.data.balanceRub)
+            }
+
             if (anyScheduleSuccess || hwList.isNotEmpty() || gradesList.isNotEmpty()) {
+                runCatching { onDataChanged() }
                 SyncOutcome.Updated(if (eventCalWeek.isNotEmpty()) "EVENT_CALENDAR" else "REMOTE")
             } else {
                 SyncOutcome.OfflineFallback(lastFailure ?: "Данные за неделю не получены")
@@ -266,15 +289,60 @@ class ScheduleRepository(
         if (profileId.isBlank() || profileId == PLACEHOLDER_PROFILE_ID) {
             return CampusSnapshot(statusNote = "Сначала дождитесь загрузки профиля МЭШ")
         }
-        val snapshot = remote.fetchCampusSnapshot(profileId, anchorDateIso)
-        if (snapshot.balanceRub != null) {
-            dao.updateProfileBalance(profileId, snapshot.balanceRub)
+        val prev = campusCache.value[profileId] ?: CampusSnapshot()
+        val fetched = remote.fetchCampusSnapshot(profileId, anchorDateIso)
+        val merged = CampusSnapshot(
+            balanceRub = fetched.balanceRub ?: prev.balanceRub,
+            attendance = fetched.attendance.ifEmpty { prev.attendance },
+            transactions = fetched.transactions.ifEmpty { prev.transactions },
+            canteenMenu = fetched.canteenMenu.ifEmpty { prev.canteenMenu },
+            events = fetched.events.ifEmpty { prev.events },
+            statusNote = fetched.statusNote,
+        )
+        campusCache.value = campusCache.value + (profileId to merged)
+        if (merged.balanceRub != null) {
+            markBillingSynced(profileId, merged.balanceRub)
+            runCatching { onDataChanged() }
         }
-        return snapshot
+        return merged
+    }
+
+    suspend fun applyLiveWebCapture(
+        profileId: String,
+        balanceRub: Int?,
+        transactions: List<com.example.data.local.MoskvenokTxUi>,
+        canteenMenu: List<com.example.data.local.MealItemUi>,
+    ) {
+        if (profileId.isBlank() || profileId == PLACEHOLDER_PROFILE_ID) return
+        val prev = campusCache.value[profileId] ?: CampusSnapshot()
+        val merged = prev.copy(
+            balanceRub = balanceRub ?: prev.balanceRub,
+            transactions = if (transactions.isNotEmpty()) transactions else prev.transactions,
+            canteenMenu = if (canteenMenu.isNotEmpty()) canteenMenu else prev.canteenMenu,
+            statusNote = if (balanceRub != null && canteenMenu.isNotEmpty()) null else prev.statusNote,
+        )
+        campusCache.value = campusCache.value + (profileId to merged)
+        if (balanceRub != null) {
+            markBillingSynced(profileId, balanceRub)
+            runCatching { onDataChanged() }
+        }
+    }
+
+    private suspend fun markBillingSynced(profileId: String, balanceRub: Int) {
+        dao.updateProfileBalance(profileId, balanceRub)
+        dao.upsertSyncMeta(
+            SyncMetaEntity(
+                key = "billing:$profileId",
+                lastSyncedEpochMs = System.currentTimeMillis(),
+                source = "REMOTE",
+            ),
+        )
     }
 
     suspend fun clearAllLocalData() {
+        campusCache.value = emptyMap()
         dao.clearAllLocalData()
+        runCatching { onDataChanged() }
     }
 
     suspend fun refreshDay(
@@ -315,6 +383,7 @@ class ScheduleRepository(
                         source = "REMOTE",
                     )
                     recalculateAndSaveAverage(realId)
+                    runCatching { onDataChanged() }
                     SyncOutcome.Updated("REMOTE")
                 }
                 RemoteResult.NotConfigured ->
@@ -331,6 +400,7 @@ class ScheduleRepository(
 
     suspend fun toggleHomeworkCompleted(homeworkId: String, done: Boolean) {
         dao.setHomeworkCompleted(homeworkId, done)
+        runCatching { onDataChanged() }
     }
 
     private suspend fun recalculateAndSaveAverage(profileId: String) {

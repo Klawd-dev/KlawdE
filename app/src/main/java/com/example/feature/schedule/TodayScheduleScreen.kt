@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,8 +43,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,12 +76,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.feature.pass.MoskvenokQrTopButton
 import com.example.feature.schedule.components.BellScheduleSheet
 import com.example.feature.schedule.components.LiveLessonHeroCard
 import com.example.feature.schedule.components.SegmentedLessonCard
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.example.ui.components.EditorialIconOrb
+import com.example.ui.components.KlawdEAmbientBackdrop
+import com.example.ui.components.LocalArtworkBackdrop
+import com.example.ui.components.SpecularGlassCard
+import com.example.ui.components.SwissSectionHeader
 import com.example.ui.theme.KlawdEMotion
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularTimerStyle
@@ -83,6 +100,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun TodayScheduleScreen(
     viewModel: ScheduleViewModel,
+    onOpenQrPass: () -> Unit = {},
+    onLongClickQrPass: () -> Unit = onOpenQrPass,
+    onOpenMoskvenok: () -> Unit = {},
+    onOpenCanteen: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -103,10 +124,8 @@ fun TodayScheduleScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    KlawdEAmbientBackdrop(
+        modifier = modifier,
     ) {
         LazyColumn(
             state = listState,
@@ -126,6 +145,8 @@ fun TodayScheduleScreen(
                     onJumpToToday = { viewModel.onIntent(ScheduleUiIntent.JumpToToday) },
                     onOpenBells = { viewModel.onIntent(ScheduleUiIntent.SetBellSheetVisible(true)) },
                     onRefresh = { viewModel.onIntent(ScheduleUiIntent.Refresh) },
+                    onOpenQrPass = onOpenQrPass,
+                    onLongClickQrPass = onLongClickQrPass,
                     modifier = Modifier
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -185,53 +206,103 @@ fun TodayScheduleScreen(
                 }
             }
 
-            // Section Title
+            // Bento quick stats strip (real day span + HW progress)
+            if (state.lessons.isNotEmpty()) {
+                item(key = "bento_stats", contentType = "bento_stats") {
+                    BentoDayStatsStrip(
+                        lessonsCount = state.lessons.size,
+                        timeSpan = state.dayTimeSpanLabel,
+                        hwDone = state.dayHomeworkDone,
+                        hwTotal = state.dayHomeworkTotal,
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 10.dp),
+                    )
+                }
+            }
+
+            // Bento Campus Quick Strip (Moskvenok Balance + Daily Canteen Menu)
+            item(key = "campus_quick_strip", contentType = "campus_quick") {
+                CampusBentoQuickRow(
+                    balanceRub = state.campusBalanceRub,
+                    balanceLoaded = state.campusBalanceLoaded,
+                    menuCount = state.campusMenuCount,
+                    menuDaysCount = state.campusMenuDaysCount,
+                    onOpenMoskvenok = onOpenMoskvenok,
+                    onOpenCanteen = onOpenCanteen,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 16.dp),
+                )
+            }
+
             if (state.lessons.isNotEmpty()) {
                 item(key = "section_title", contentType = "section_title") {
-                    Row(
+                    SwissSectionHeader(
+                        kicker = "Таймлайн",
+                        title = if (state.isTodaySelected) "Уроки сегодня" else "Расписание",
+                        trailing = "${state.lessons.size} ур. • ${state.lastSyncTimeFormatted}",
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Уроки • ${state.lessons.size}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "обновлено ${state.lastSyncTimeFormatted}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                            .padding(horizontal = 18.dp)
+                            .padding(bottom = 12.dp),
+                    )
                 }
 
-                // Segmented Grouped Lesson Cards
+                // Segmented Grouped Lesson Cards with break micro-dividers
                 itemsIndexed(
                     items = state.lessons,
                     key = { _, item -> item.id },
                     contentType = { _, _ -> "lesson_card" },
                 ) { index, lesson ->
-                    SegmentedLessonCard(
-                        lesson = lesson,
-                        index = index,
-                        totalCount = state.lessons.size,
-                        onToggleExpand = {
-                            viewModel.onIntent(ScheduleUiIntent.ToggleLessonExpanded(lesson.id))
-                        },
-                        onToggleHomeworkDone = { hwId, done ->
-                            viewModel.onIntent(ScheduleUiIntent.ToggleHomeworkDone(hwId, done))
-                        },
-                        onCopyHomework = { text ->
-                            viewModel.onIntent(ScheduleUiIntent.CopyHomeworkText(text))
-                        },
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = if (index == state.lessons.lastIndex) 0.dp else 4.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) {
+                        SegmentedLessonCard(
+                            lesson = lesson,
+                            index = index,
+                            totalCount = state.lessons.size,
+                            onToggleExpand = {
+                                viewModel.onIntent(ScheduleUiIntent.ToggleLessonExpanded(lesson.id))
+                            },
+                            onToggleHomeworkDone = { hwId, done ->
+                                viewModel.onIntent(ScheduleUiIntent.ToggleHomeworkDone(hwId, done))
+                            },
+                            onCopyHomework = { text ->
+                                viewModel.onIntent(ScheduleUiIntent.CopyHomeworkText(text))
+                            },
+                        )
+                        val nextLesson = state.lessons.getOrNull(index + 1)
+                        val breakMinutes = if (nextLesson != null) nextLesson.startMinutes - lesson.endMinutes else 0
+                        if (breakMinutes in 10..45) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp, horizontal = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(0.8.dp)
+                                        .background(Color.White.copy(alpha = 0.07f)),
+                                )
+                                Text(
+                                    text = "ПЕРЕМЕНА • $breakMinutes МИН",
+                                    style = TabularTimerStyle.copy(fontSize = 9.5.sp, letterSpacing = 1.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(0.8.dp)
+                                        .background(Color.White.copy(alpha = 0.07f)),
+                                )
+                            }
+                        } else if (index != state.lessons.lastIndex) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+                    }
                 }
             } else {
                 // Rest day / empty state
@@ -239,7 +310,7 @@ fun TodayScheduleScreen(
                     RestDayEmptyState(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 28.dp),
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
                     )
                 }
             }
@@ -275,6 +346,8 @@ private fun ScheduleHeader(
     onJumpToToday: () -> Unit,
     onOpenBells: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenQrPass: () -> Unit,
+    onLongClickQrPass: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -316,6 +389,36 @@ private fun ScheduleHeader(
                 )
             }
 
+            if (!state.isTodaySelected) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = semantic.liveAccent.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .border(1.dp, semantic.liveAccent.copy(alpha = 0.4f), RoundedCornerShape(50))
+                        .clickable(onClick = onJumpToToday)
+                        .testTag("jump_today_pill"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Today,
+                            contentDescription = null,
+                            tint = semantic.liveAccent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "К сегодня",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = semantic.liveAccent,
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.weight(1f))
 
             // Average grade badge (tabular)
@@ -330,6 +433,11 @@ private fun ScheduleHeader(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
+
+            MoskvenokQrTopButton(
+                onClick = onOpenQrPass,
+                onLongClick = onLongClickQrPass,
+            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -408,10 +516,21 @@ private fun WeekStripBar(
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
 
+    val capsuleShape = RoundedCornerShape(26.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 12.dp)
+            .clip(capsuleShape)
+            .background(colors.surfaceContainer.copy(alpha = 0.80f))
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f)),
+                ),
+                shape = capsuleShape,
+            )
+            .padding(horizontal = 2.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(
@@ -534,44 +653,290 @@ private fun DayPill(
 }
 
 @Composable
+private fun BentoDayStatsStrip(
+    lessonsCount: Int,
+    timeSpan: String,
+    hwDone: Int,
+    hwTotal: Int,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = LocalGradeColors.current
+    val hwFraction = if (hwTotal == 0) 1f else (hwDone.toFloat() / hwTotal.toFloat()).coerceIn(0f, 1f)
+    val hwAccent = if (hwTotal > 0 && hwDone == hwTotal) semantic.grade5Content else semantic.liveAccent
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SpecularGlassCard(
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EditorialIconOrb(
+                        icon = Icons.Rounded.Schedule,
+                        tint = colors.primary,
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                    )
+                    Text(
+                        text = "ГРАФИК",
+                        style = TabularTimerStyle.copy(fontSize = 10.sp),
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = timeSpan,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "$lessonsCount ур. по расписанию",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    val bars = lessonsCount.coerceIn(1, 8)
+                    for (i in 0 until bars) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(colors.primary.copy(alpha = 0.72f)),
+                        )
+                    }
+                }
+            }
+        }
+        SpecularGlassCard(
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(24.dp),
+            highlightColor = if (hwTotal > 0 && hwDone == hwTotal) semantic.grade5Content.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.16f),
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EditorialIconOrb(
+                        icon = if (hwTotal == 0 || hwDone == hwTotal) Icons.Rounded.AutoAwesome else Icons.Rounded.TaskAlt,
+                        tint = hwAccent,
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                    )
+                    Text(
+                        text = "ЗАДАНИЯ",
+                        style = TabularTimerStyle.copy(fontSize = 10.sp),
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = if (hwTotal == 0) "Чисто!" else "$hwDone из $hwTotal",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (hwTotal > 0 && hwDone == hwTotal) semantic.grade5Content else colors.onSurface,
+                    maxLines = 1,
+                )
+                Text(
+                    text = if (hwTotal == 0) "На сегодня ДЗ нет" else "Осталось: ${(hwTotal - hwDone).coerceAtLeast(0)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.10f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(hwFraction)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(hwAccent),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CampusBentoQuickRow(
+    balanceRub: Int,
+    balanceLoaded: Boolean,
+    menuCount: Int,
+    menuDaysCount: Int,
+    onOpenMoskvenok: () -> Unit,
+    onOpenCanteen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = LocalGradeColors.current
+    val haptics = LocalHapticFeedback.current
+    val canteenAmber = Color(0xFFFFC857)
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SpecularGlassCard(
+            shape = RoundedCornerShape(22.dp),
+            highlightColor = semantic.liveAccent.copy(alpha = 0.28f),
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(22.dp))
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenMoskvenok()
+                }
+                .testTag("today_moskvenok_card"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                EditorialIconOrb(
+                    icon = Icons.Rounded.AccountBalanceWallet,
+                    tint = semantic.liveAccent,
+                    size = 34.dp,
+                    iconSize = 17.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "МОСКВЁНОК",
+                        style = TabularTimerStyle.copy(fontSize = 9.5.sp, letterSpacing = 0.8.sp),
+                        color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        text = if (balanceLoaded) "$balanceRub ₽" else "Проверить",
+                        style = TabularTimerStyle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold),
+                        color = if (balanceLoaded) semantic.liveAccent else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        SpecularGlassCard(
+            shape = RoundedCornerShape(22.dp),
+            highlightColor = canteenAmber.copy(alpha = 0.28f),
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(22.dp))
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenCanteen()
+                }
+                .testTag("today_canteen_card"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                EditorialIconOrb(
+                    icon = Icons.Rounded.Restaurant,
+                    tint = canteenAmber,
+                    size = 34.dp,
+                    iconSize = 17.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "СТОЛОВАЯ",
+                        style = TabularTimerStyle.copy(fontSize = 9.5.sp, letterSpacing = 0.8.sp),
+                        color = colors.onSurfaceVariant,
+                    )
+                    val canteenLabel = when {
+                        menuCount > 0 && menuDaysCount > 1 -> "$menuDaysCount дн. • $menuCount бл."
+                        menuCount > 0 -> "$menuCount блюд"
+                        else -> "Меню по дням"
+                    }
+                    Text(
+                        text = canteenLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = if (menuCount > 0) canteenAmber else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RestDayEmptyState(modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(30.dp),
-        color = colors.surfaceContainer,
-        modifier = modifier,
+    val shape = RoundedCornerShape(32.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xFF07080D))
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.04f)),
+                ),
+                shape = shape,
+            ),
     ) {
+        LocalArtworkBackdrop(
+            resId = R.drawable.img_homework_prism_1798625733551,
+            modifier = Modifier.matchParentSize(),
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 40.dp),
+                .padding(horizontal = 24.dp, vertical = 44.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(66.dp)
                     .clip(CircleShape)
-                    .background(colors.secondaryContainer),
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.WbSunny,
                     contentDescription = null,
-                    tint = colors.onSecondaryContainer,
-                    modifier = Modifier.size(32.dp),
+                    tint = colors.secondary,
+                    modifier = Modifier.size(30.dp),
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = stringResource(R.string.no_lessons_title),
                 style = MaterialTheme.typography.headlineMedium,
-                color = colors.onSurface,
+                color = Color.White,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.no_lessons_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
+                color = Color.White.copy(alpha = 0.72f),
                 textAlign = TextAlign.Center,
             )
         }

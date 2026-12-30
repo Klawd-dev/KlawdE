@@ -1,7 +1,6 @@
 package com.example.core.sync
 
 import android.content.Context
-import androidx.glance.appwidget.updateAll
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -14,7 +13,7 @@ import com.example.KlawdEApp
 import com.example.core.notifications.KlawdENotifier
 import com.example.core.time.DateUtil
 import com.example.data.repository.SyncOutcome
-import com.example.feature.widget.KlawdENextLessonWidget
+import com.example.feature.widget.KlawdEWidgetUpdater
 import java.util.concurrent.TimeUnit
 
 /**
@@ -34,7 +33,7 @@ class MeshSyncWorker(
         val profileId = repo.getActiveProfileIdOrDefault()
 
         val outcome = repo.refreshDay(profileId, todayIso, force = false)
-        runCatching { KlawdENextLessonWidget().updateAll(applicationContext) }
+        KlawdEWidgetUpdater.refreshAllWidgets(applicationContext)
 
         return when (outcome) {
             is SyncOutcome.Updated -> {
@@ -66,7 +65,19 @@ class MeshSyncWorker(
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            val wm = try {
+                WorkManager.getInstance(context)
+            } catch (_: IllegalStateException) {
+                runCatching {
+                    androidx.work.WorkManager.initialize(
+                        context,
+                        androidx.work.Configuration.Builder().build(),
+                    )
+                }
+                runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
+            }
+
+            wm.enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
                 request,

@@ -28,6 +28,9 @@ data class MealItemUi(
     val title: String,
     val caloriesKcal: Int,
     val priceRub: Int,
+    val dateIso: String = "",
+    val dateLabel: String = "",
+    val weightLabel: String = "",
 )
 
 enum class EventKind { GRADE, SCHEDULE, HOMEWORK, ATTENDANCE }

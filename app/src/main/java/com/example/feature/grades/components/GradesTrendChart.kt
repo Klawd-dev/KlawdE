@@ -1,7 +1,10 @@
 package com.example.feature.grades.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,14 +18,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.feature.grades.TrendPointUi
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularTimerStyle
@@ -38,12 +45,25 @@ fun GradesTrendChartCard(
     val semantic = LocalGradeColors.current
     val lineColor = semantic.liveAccent
 
+    val chartShape = RoundedCornerShape(28.dp)
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = colors.surfaceContainer,
-        modifier = modifier.fillMaxWidth(),
+        shape = chartShape,
+        color = colors.surfaceContainer.copy(alpha = 0.90f),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f)),
+                ),
+                shape = chartShape,
+            ),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
+            val delta = points.last().average - points.first().average
+            val deltaSign = if (delta >= 0f) "+" else ""
+            val deltaColor = if (delta >= 0f) semantic.grade5Content else semantic.grade3Content
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -51,13 +71,34 @@ fun GradesTrendChartCard(
             ) {
                 Text(
                     text = "Динамика среднего балла",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "порог ${String.format(java.util.Locale.US, "%.2f", threshold)}",
-                    style = TabularTimerStyle.copy(color = colors.onSurfaceVariant),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(deltaColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "$deltaSign${String.format(java.util.Locale.US, "%.2f", delta)}",
+                            style = TabularTimerStyle.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = deltaColor,
+                            ),
+                        )
+                    }
+                    Text(
+                        text = "порог ${String.format(java.util.Locale.US, "%.2f", threshold)}",
+                        style = TabularTimerStyle.copy(color = colors.onSurfaceVariant),
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -124,6 +165,16 @@ fun GradesTrendChartCard(
                         ),
                         startY = 0f,
                         endY = size.height,
+                    ),
+                )
+
+                drawPath(
+                    path = linePath,
+                    color = lineColor.copy(alpha = 0.22f),
+                    style = Stroke(
+                        width = 8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
                     ),
                 )
 

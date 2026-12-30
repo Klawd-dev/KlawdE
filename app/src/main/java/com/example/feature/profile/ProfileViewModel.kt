@@ -7,6 +7,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.CampusSnapshot
 import com.example.data.remote.MeshApiConfig
 import com.example.data.repository.ScheduleRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -48,8 +51,8 @@ class ProfileViewModel(
 ) : ViewModel() {
 
     private val activeSheet = MutableStateFlow(CampusSheetType.NONE)
+    private var returnToSheetAfterBrowser = CampusSheetType.MOSKVENOK
     private val tokenDraft = MutableStateFlow("")
-    private val campusSnapshot = MutableStateFlow(CampusSnapshot())
     private val isCampusLoading = MutableStateFlow(false)
 
     private val _effects = Channel<ProfileEffect>(Channel.BUFFERED)
@@ -58,14 +61,32 @@ class ProfileViewModel(
     private val prettyJson = Json { prettyPrint = true }
 
     private val sheetFlow = combine(activeSheet, tokenDraft) { sheet, draft -> sheet to draft }
-    private val campusFlow = combine(campusSnapshot, isCampusLoading) { snap, loading -> snap to loading }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val activeProfileCampus = scheduleRepository.observeActiveProfile()
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { pid ->
+            if (pid.isNullOrBlank()) flowOf(CampusSnapshot()) else scheduleRepository.observeCampusSnapshot(pid)
+        }
+
+    private val campusFlow = combine(activeProfileCampus, isCampusLoading) { snap, loading -> snap to loading }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val activeProfileBillingSynced = scheduleRepository.observeActiveProfile()
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { pid ->
+            if (pid.isNullOrBlank()) flowOf(false) else scheduleRepository.observeBillingSynced(pid)
+        }
 
     val uiState: StateFlow<ProfileUiState> = combine(
         scheduleRepository.observeProfiles(),
         preferences.preferences,
         sheetFlow,
         campusFlow,
-    ) { profiles, prefs, (sheet, draft), (campus, loading) ->
+        activeProfileBillingSynced,
+    ) { profiles, prefs, (sheet, draft), (campus, loading), billingSynced ->
         val mapped = profiles.map { p ->
             ProfileCardUi(
                 id = p.id,
@@ -100,7 +121,7 @@ class ProfileViewModel(
             events = campus.events,
             isCampusLoading = loading,
             campusStatusNote = campus.statusNote,
-            balanceLoadedFromServer = campus.balanceRub != null || (active?.moskvenokBalanceRub ?: 0) > 0,
+            balanceLoadedFromServer = campus.balanceRub != null || billingSynced || (active?.moskvenokBalanceRub ?: 0) != 0,
             activeSheet = sheet,
             tokenInputDraft = draft,
             isRemoteConfigured = MeshApiConfig.isRemoteConfigured,
@@ -129,7 +150,6 @@ class ProfileViewModel(
             isCampusLoading.value = true
             try {
                 val snap = scheduleRepository.fetchCampusData(profileId)
-                campusSnapshot.value = snap
                 if (showToast) {
                     val msg = when {
                         snap.statusNote != null &&
@@ -147,6 +167,8 @@ class ProfileViewModel(
             }
         }
     }
+
+    suspend fun getAuthCredentials(): Pair<String?, String?> = scheduleRepository.getAuthCredentials()
 
     fun onIntent(intent: ProfileUiIntent) {
         when (intent) {
@@ -190,6 +212,25 @@ class ProfileViewModel(
                     viewModelScope.launch {
                         scheduleRepository.syncRealAccountBootstrap()
                     }
+                }
+            }
+            is ProfileUiIntent.OpenLiveBrowser -> {
+                returnToSheetAfterBrowser = intent.returnToSheet
+                activeSheet.value = CampusSheetType.LIVE_SYNC_BROWSER
+            }
+            is ProfileUiIntent.OnLiveBrowserCaptured -> {
+                viewModelScope.launch {
+                    val pid = uiState.value.activeProfile?.id
+                    if (!pid.isNullOrBlank() && pid != ScheduleRepository.PLACEHOLDER_PROFILE_ID) {
+                        scheduleRepository.applyLiveWebCapture(
+                            profileId = pid,
+                            balanceRub = intent.balanceRub,
+                            transactions = intent.transactions,
+                            canteenMenu = intent.canteenMenu,
+                        )
+                    }
+                    activeSheet.value = returnToSheetAfterBrowser
+                    _effects.send(ProfileEffect.ShowMessage("Данные питания синхронизированы"))
                 }
             }
             is ProfileUiIntent.UpdateTokenDraft -> {
@@ -246,7 +287,6 @@ class ProfileViewModel(
             }
             ProfileUiIntent.SignOut -> {
                 viewModelScope.launch {
-                    campusSnapshot.value = CampusSnapshot()
                     preferences.clearSession()
                     scheduleRepository.clearAllLocalData()
                     activeSheet.value = CampusSheetType.NONE

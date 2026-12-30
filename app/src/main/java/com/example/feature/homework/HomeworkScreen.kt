@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +68,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +80,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.feature.pass.MoskvenokQrTopButton
+import com.example.ui.components.GlowingRadialRing
+import com.example.ui.components.KlawdEAmbientBackdrop
+import com.example.ui.components.LocalArtworkBackdrop
 import com.example.ui.theme.KlawdEMotion
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularTimerStyle
@@ -86,6 +93,8 @@ import com.example.ui.theme.segmentedCardShape
 @Composable
 fun HomeworkScreen(
     viewModel: HomeworkViewModel,
+    onOpenQrPass: () -> Unit = {},
+    onLongClickQrPass: () -> Unit = onOpenQrPass,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -104,10 +113,9 @@ fun HomeworkScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    KlawdEAmbientBackdrop(
+        accentTop = Color(0xFF8373FF),
+        modifier = modifier,
     ) {
         LazyColumn(
             modifier = Modifier
@@ -120,6 +128,8 @@ fun HomeworkScreen(
                 HomeworkHeader(
                     state = state,
                     onToggleGroupMode = { viewModel.onIntent(HomeworkUiIntent.SelectGroupMode(it)) },
+                    onOpenQrPass = onOpenQrPass,
+                    onLongClickQrPass = onLongClickQrPass,
                     modifier = Modifier
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -148,25 +158,34 @@ fun HomeworkScreen(
                         contentType = { "filter_chip" },
                     ) { chip ->
                         val selected = chip == state.filter
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.onIntent(HomeworkUiIntent.SelectFilter(chip)) },
-                            label = {
-                                Text(
-                                    text = chip.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                            border = null,
-                            modifier = Modifier.testTag("hw_filter_${chip.name.lowercase()}"),
+                        val bg by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            else MaterialTheme.colorScheme.surfaceContainer,
+                            label = "hwFilterBg",
                         )
+                        val borderCol by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            else Color.White.copy(alpha = 0.07f),
+                            label = "hwFilterBorder",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(bg)
+                                .border(1.dp, borderCol, RoundedCornerShape(16.dp))
+                                .clickable { viewModel.onIntent(HomeworkUiIntent.SelectFilter(chip)) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("hw_filter_${chip.name.lowercase()}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = chip.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -186,21 +205,29 @@ fun HomeworkScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
+                                .padding(horizontal = 18.dp)
                                 .padding(top = 12.dp, bottom = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = section.title,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Text(
-                                text = section.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = section.subtitle,
+                                    style = TabularTimerStyle.copy(fontSize = 10.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
 
@@ -261,6 +288,8 @@ fun HomeworkScreen(
 private fun HomeworkHeader(
     state: HomeworkUiState,
     onToggleGroupMode: (HomeworkGroupMode) -> Unit,
+    onOpenQrPass: () -> Unit,
+    onLongClickQrPass: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -271,81 +300,121 @@ private fun HomeworkHeader(
         label = "hwProgress",
     )
 
+    val heroShape = RoundedCornerShape(30.dp)
+    val percent = (animatedProgress * 100f).toInt().coerceIn(0, 100)
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Домашние задания",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = colors.onBackground,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Выполнено ${state.completedCount} из ${state.totalCount}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-
-            // Segmented group-mode switch
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = colors.surfaceContainerHigh,
-            ) {
-                Row(modifier = Modifier.padding(3.dp)) {
-                    HomeworkGroupMode.entries.forEach { mode ->
-                        val selected = mode == state.groupMode
-                        val bg by animateColorAsState(
-                            targetValue = if (selected) colors.primaryContainer else Color.Transparent,
-                            label = "grpBg",
+            Text(
+                text = "ЗАДАНИЯ • ТРЕКЕР",
+                style = TabularTimerStyle.copy(fontSize = 10.sp, letterSpacing = 1.3.sp),
+                color = colors.primary,
+                modifier = Modifier.weight(1f),
+            )
+            MoskvenokQrTopButton(
+                onClick = onOpenQrPass,
+                onLongClick = onLongClickQrPass,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(heroShape)
+                .background(Color(0xFF07080D))
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.22f), Color(0xFF8373FF).copy(alpha = 0.20f), Color.White.copy(alpha = 0.04f)),
+                    ),
+                    shape = heroShape,
+                ),
+        ) {
+            LocalArtworkBackdrop(
+                resId = R.drawable.img_homework_prism_1798625733551,
+                modifier = Modifier.matchParentSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF06070D).copy(alpha = 0.65f), Color(0xFF06070D).copy(alpha = 0.18f)),
+                        ),
+                    ),
+            )
+            Column(modifier = Modifier.padding(20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Домашка",
+                            style = MaterialTheme.typography.displayMedium,
+                            color = Color.White,
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(bg)
-                                .clickable { onToggleGroupMode(mode) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                                .testTag("hw_group_${mode.name.lowercase()}"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (mode == HomeworkGroupMode.BY_DATE) "Дата" else "Предмет",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Выполнено ${state.completedCount} из ${state.totalCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                    }
+
+                    GlowingRadialRing(
+                        progress = animatedProgress,
+                        size = 76.dp,
+                        strokeWidth = 6.dp,
+                        startColor = Color(0xFF8E7FFF),
+                        endColor = semantic.liveAccent,
+                    ) {
+                        Text(
+                            text = "$percent%",
+                            style = TabularTimerStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Segmented glass group-mode switch
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50)),
+                ) {
+                    Row(modifier = Modifier.padding(3.dp)) {
+                        HomeworkGroupMode.entries.forEach { mode ->
+                            val selected = mode == state.groupMode
+                            val bg by animateColorAsState(
+                                targetValue = if (selected) semantic.liveAccent else Color.Transparent,
+                                label = "grpBg",
                             )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(bg)
+                                    .clickable { onToggleGroupMode(mode) }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    .testTag("hw_group_${mode.name.lowercase()}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (mode == HomeworkGroupMode.BY_DATE) "По дате" else "По предмету",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) semantic.onLiveAccent else Color.White.copy(alpha = 0.8f),
+                                )
+                            }
                         }
                     }
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Expressive progress capsule
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp),
-        ) {
-            val radius = CornerRadius(size.height / 2f, size.height / 2f)
-            drawRoundRect(
-                color = colors.surfaceContainerHighest,
-                size = size,
-                cornerRadius = radius,
-            )
-            if (animatedProgress > 0f) {
-                drawRoundRect(
-                    color = semantic.liveAccent,
-                    size = Size(
-                        width = (size.width * animatedProgress).coerceAtLeast(size.height),
-                        height = size.height,
-                    ),
-                    cornerRadius = radius,
-                )
             }
         }
     }
@@ -423,9 +492,14 @@ private fun HomeworkCard(
 
     Surface(
         shape = shape,
-        color = colors.surfaceContainer,
+        color = colors.surfaceContainer.copy(alpha = 0.90f),
         modifier = modifier
             .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (item.isTestPrep) semantic.cancelledContent.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f),
+                shape = shape,
+            )
             .testTag("hw_card_${item.id}"),
     ) {
         Column(

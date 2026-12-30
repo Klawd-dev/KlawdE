@@ -7,6 +7,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -475,6 +476,274 @@ fun MeshWebViewAuthSheet(
 
                             webViewRef = this
                             loadUrl(MeshApiConfig.BASE_URL)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Interactive full-screen school.mos.ru Nutrition / Moskvenok WebView bridge.
+ * Lets the student/parent view school.mos.ru/nutrition directly while KlawdE intercepts
+ * all JSON API responses (balance, transactions, daily canteen menus) and DOM balance in real time.
+ */
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+@Composable
+fun MoskvenokLiveBrowserSheet(
+    profileId: String,
+    authToken: String? = null,
+    rawCookies: String? = null,
+    initialUrl: String = "${MeshApiConfig.BASE_URL}/nutrition",
+    onCaptured: (
+        balanceRub: Int?,
+        transactions: List<com.example.data.local.MoskvenokTxUi>,
+        canteenMenu: List<com.example.data.local.MealItemUi>,
+    ) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val todayIso = remember { com.example.core.time.DateUtil.todayIso() }
+    val weekDates = remember(todayIso) { com.example.core.time.DateUtil.weekDatesAround(todayIso) }
+
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var progress by remember { mutableIntStateOf(0) }
+    var currentHost by remember { mutableStateOf("school.mos.ru") }
+    var capturedBalance by remember { mutableStateOf<Int?>(null) }
+    var capturedTx by remember { mutableStateOf<List<com.example.data.local.MoskvenokTxUi>>(emptyList()) }
+    var capturedMenu by remember { mutableStateOf<List<com.example.data.local.MealItemUi>>(emptyList()) }
+    var hasDispatched by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                removeJavascriptInterface("KlawdEBridge")
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surfaceContainerLow)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = colors.onSurface)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Питание МЭШ • Синхронизация",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                    )
+                    val statusSummary = buildString {
+                        append(currentHost)
+                        if (capturedBalance != null) append(" • ${capturedBalance} ₽")
+                        if (capturedMenu.isNotEmpty()) append(" • ${capturedMenu.size} бл.")
+                    }
+                    Text(
+                        text = statusSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (capturedBalance != null || capturedMenu.isNotEmpty()) colors.secondary else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (capturedBalance != null || capturedMenu.isNotEmpty()) {
+                    Button(
+                        onClick = {
+                            if (!hasDispatched) {
+                                hasDispatched = true
+                                onCaptured(capturedBalance, capturedTx, capturedMenu)
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Готово")
+                    }
+                } else {
+                    IconButton(onClick = { webViewRef?.reload() }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить", tint = colors.onSurface)
+                    }
+                }
+            }
+
+            if (progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = colors.secondary,
+                    trackColor = colors.surfaceContainerHighest,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Color.White),
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            setBackgroundColor(android.graphics.Color.WHITE)
+
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            cookieManager.setAcceptThirdPartyCookies(this, true)
+                            if (!rawCookies.isNullOrBlank()) {
+                                rawCookies.split(";").forEach { pair ->
+                                    val trimmed = pair.trim()
+                                    if (trimmed.contains("=")) {
+                                        cookieManager.setCookie(MeshApiConfig.BASE_URL, trimmed)
+                                    }
+                                }
+                            }
+                            if (!authToken.isNullOrBlank()) {
+                                cookieManager.setCookie(MeshApiConfig.BASE_URL, "aupd_token=$authToken; path=/")
+                            }
+                            cookieManager.flush()
+
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                loadWithOverviewMode = true
+                                useWideViewPort = true
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                javaScriptCanOpenWindowsAutomatically = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                userAgentString = userAgentString
+                                    .replace("; wv", "")
+                                    .replace(Regex("Version/\\d+\\.\\d+\\s+"), "")
+                            }
+
+                            val bridge = object {
+                                @JavascriptInterface
+                                fun onApiJson(url: String, body: String) {
+                                    val billing = com.example.data.remote.MeshJsonParser.parseBilling(
+                                        rawBody = body,
+                                        assumeKopecks = true,
+                                        targetIds = setOf(profileId),
+                                    )
+                                    val fallbackDate = com.example.data.remote.MoskvenokWebResolver.extractDateParam(url) ?: todayIso
+                                    val meals = if (com.example.data.remote.MoskvenokWebResolver.looksLikeMealsResponse(url, body)) {
+                                        com.example.data.remote.MeshJsonParser.parseMeals(body, fallbackDate)
+                                    } else {
+                                        emptyList()
+                                    }
+                                    post {
+                                        billing.balanceRub?.let { bal ->
+                                            if (capturedBalance == null || (capturedBalance == 0 && bal != 0)) {
+                                                capturedBalance = bal
+                                            }
+                                        }
+                                        if (billing.transactions.isNotEmpty()) {
+                                            capturedTx = (capturedTx + billing.transactions).distinctBy { it.id }
+                                        }
+                                        if (meals.isNotEmpty()) {
+                                            capturedMenu = (capturedMenu + meals).distinctBy {
+                                                "${it.dateIso}|${it.category}|${it.title}|${it.priceRub}"
+                                            }
+                                        }
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onDomBalance(rawAmount: String) {
+                                    val normalized = rawAmount
+                                        .replace("\u00A0", "")
+                                        .replace(" ", "")
+                                        .replace(",", ".")
+                                    val rubles = normalized.toDoubleOrNull()?.let { kotlin.math.round(it).toInt() } ?: return
+                                    post {
+                                        if (capturedBalance == null) {
+                                            capturedBalance = rubles
+                                        }
+                                    }
+                                }
+                            }
+                            addJavascriptInterface(bridge, "KlawdEBridge")
+
+                            val hookJs = com.example.data.remote.MoskvenokWebResolver.buildHookScript(
+                                authToken = authToken,
+                                profileId = profileId,
+                                contingentGuid = null,
+                                fromIso = weekDates.first(),
+                                toIso = weekDates.last(),
+                                todayIso = todayIso,
+                            )
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    progress = newProgress
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val uri = request?.url ?: return false
+                                    val host = uri.host.orEmpty()
+                                    return !isAllowedAuthHost(host)
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    currentHost = url?.let { runCatching { Uri.parse(it).host }.getOrNull() } ?: currentHost
+                                    view?.evaluateJavascript(hookJs, null)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    currentHost = url?.let { runCatching { Uri.parse(it).host }.getOrNull() } ?: currentHost
+                                    view?.evaluateJavascript(hookJs, null)
+                                    view?.postDelayed(
+                                        {
+                                            view.evaluateJavascript(
+                                                com.example.data.remote.MoskvenokWebResolver.DOM_SCAN_SCRIPT,
+                                                null,
+                                            )
+                                        },
+                                        1_800L,
+                                    )
+                                }
+                            }
+
+                            webViewRef = this
+                            loadUrl(initialUrl)
                         }
                     },
                     modifier = Modifier.fillMaxSize(),

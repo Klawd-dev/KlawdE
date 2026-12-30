@@ -127,6 +127,9 @@ dependencies {
   implementation(libs.androidx.glance.appwidget)
   implementation(libs.androidx.glance.material3)
 
+  // Async local drawable artwork decoding
+  implementation(libs.coil.compose)
+
   // Networking & zero-reflection JSON: OkHttp (HTTP/2, gzip) + kotlinx.serialization
   implementation(libs.okhttp)
   implementation(libs.logging.interceptor)

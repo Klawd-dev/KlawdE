@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
@@ -46,18 +49,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -74,12 +83,19 @@ import com.example.feature.schedule.LessonItemUi
 import com.example.feature.schedule.LessonStatusUi
 import com.example.feature.schedule.LessonTimingState
 import com.example.feature.schedule.LiveLessonHeroUi
+import com.example.ui.components.GlowingRadialRing
+import com.example.ui.components.LocalArtworkBackdrop
 import com.example.ui.theme.KlawdEMotion
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularGradeBadgeStyle
 import com.example.ui.theme.TabularTimerStyle
 import com.example.ui.theme.segmentedCardShape
 
+/**
+ * Pinterest 2026 Bento / Editorial Hero Card with ambient obsidian aurora art,
+ * specular top hairline border, giant tabular countdown, glowing endpoint progress bar,
+ * and next-lesson preview strip.
+ */
 @Composable
 fun LiveLessonHeroCard(
     hero: LiveLessonHeroUi,
@@ -98,52 +114,69 @@ fun LiveLessonHeroCard(
         val transition = rememberInfiniteTransition(label = "liveDotPulse")
         transition.animateFloat(
             initialValue = 1f,
-            targetValue = 0.25f,
+            targetValue = 0.28f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 850),
+                animation = tween(durationMillis = 820),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "dotAlpha",
         )
     } else {
-        androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+        remember { mutableFloatStateOf(1f) }
     }
 
-    val shape = RoundedCornerShape(30.dp)
+    val shape = RoundedCornerShape(32.dp)
+    val borderBrush = Brush.verticalGradient(
+        colors = if (hero.isLiveNow) {
+            listOf(
+                semantic.liveAccent.copy(alpha = 0.55f),
+                colors.primary.copy(alpha = 0.25f),
+                Color.White.copy(alpha = 0.05f),
+            )
+        } else {
+            listOf(
+                Color.White.copy(alpha = 0.16f),
+                Color.White.copy(alpha = 0.04f),
+            )
+        },
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(
-                brush = Brush.linearGradient(
-                    colors = if (hero.isLiveNow) {
-                        listOf(
-                            colors.primaryContainer,
-                            colors.surfaceContainerHigh,
-                        )
-                    } else {
-                        listOf(
-                            colors.surfaceContainerHigh,
-                            colors.surfaceContainer,
-                        )
-                    },
-                ),
-            )
-            .border(
-                width = 1.dp,
-                color = if (hero.isLiveNow) {
-                    colors.primary.copy(alpha = 0.45f)
-                } else {
-                    colors.outlineVariant.copy(alpha = 0.6f)
-                },
-                shape = shape,
-            )
+            .background(Color(0xFF07080D))
+            .border(width = 1.dp, brush = borderBrush, shape = shape)
             .clickable(onClick = onClick)
-            .padding(20.dp)
             .testTag("live_lesson_hero_card"),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Top badge row + tabular countdown
+        // Bespoke liquid glass caustic lime artwork
+        LocalArtworkBackdrop(
+            resId = R.drawable.img_widget_aurora_lime_1798625734691,
+            alpha = if (hero.isLiveNow) 0.96f else 0.72f,
+            modifier = Modifier.matchParentSize(),
+        )
+
+        // Subtle scrim preserving left readability while letting glass light shine
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color(0xFF06070C).copy(alpha = 0.62f),
+                            Color(0xFF06070C).copy(alpha = 0.14f),
+                        ),
+                    ),
+                ),
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(22.dp),
+        ) {
+            // Top bar: live status pill + time range pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -154,9 +187,9 @@ fun LiveLessonHeroCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (hero.isLiveNow) semantic.liveAccent else colors.surfaceContainerHighest,
+                            if (hero.isLiveNow) semantic.liveAccent else Color.White.copy(alpha = 0.12f),
                         )
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -169,51 +202,122 @@ fun LiveLessonHeroCard(
                     Text(
                         text = hero.badgeLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (hero.isLiveNow) semantic.onLiveAccent else colors.onSurface,
+                        color = if (hero.isLiveNow) semantic.onLiveAccent else Color.White,
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = hero.countdownFormatted,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = TabularTimerStyle.fontFamily,
-                            fontFeatureSettings = "tnum",
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = if (hero.isLiveNow) semantic.liveAccent else colors.primary,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.09f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(13.dp),
                     )
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = hero.countdownCaption,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
+                        text = hero.timeRangeFormatted,
+                        style = TabularTimerStyle.copy(fontSize = 11.5.sp),
+                        color = Color.White.copy(alpha = 0.92f),
                     )
                 }
             }
 
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Main asymmetric Bento row: Subject/topic left + glowing radial countdown ring right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = hero.subject,
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontSize = 24.sp,
+                            lineHeight = 29.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (hero.topic.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Text(
+                            text = hero.topic,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (hero.isLiveNow) {
+                    GlowingRadialRing(
+                        progress = animatedProgress,
+                        size = 86.dp,
+                        strokeWidth = 6.dp,
+                        startColor = colors.primary,
+                        endColor = semantic.liveAccent,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = hero.countdownFormatted,
+                                style = TabularTimerStyle.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = semantic.liveAccent,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "${(animatedProgress * 100).toInt()}%",
+                                style = TabularTimerStyle.copy(fontSize = 10.sp),
+                                color = Color.White.copy(alpha = 0.65f),
+                            )
+                        }
+                    }
+                } else {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = hero.countdownFormatted,
+                            style = MaterialTheme.typography.displayMedium.copy(
+                                fontFamily = TabularTimerStyle.fontFamily,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = colors.primary,
+                        )
+                        Text(
+                            text = hero.countdownCaption,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.62f),
+                        )
+                    }
+                }
+            }
+
+            if (hero.isLiveNow) {
+                Spacer(modifier = Modifier.height(16.dp))
+                GlowingLessonProgress(
+                    progress = animatedProgress,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    fillStart = colors.primary,
+                    fillEnd = semantic.liveAccent,
+                )
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = hero.subject,
-                style = MaterialTheme.typography.headlineLarge,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
-                text = hero.topic,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Room + time range metadata chips
+            // Bottom glass chips: Room + Next Lesson preview
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -221,53 +325,84 @@ fun LiveLessonHeroCard(
             ) {
                 MetaPill(
                     icon = Icons.Rounded.LocationOn,
-                    text = "Каб. ${hero.room} • ${hero.building}",
-                    containerColor = colors.surface.copy(alpha = 0.45f),
-                    contentColor = colors.onSurface,
+                    text = if (hero.building.isNotBlank()) "Каб. ${hero.room} • ${hero.building}" else "Каб. ${hero.room}",
+                    containerColor = Color.White.copy(alpha = 0.10f),
+                    contentColor = Color.White.copy(alpha = 0.92f),
                 )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = hero.timeRangeFormatted,
-                    style = TabularTimerStyle.copy(fontSize = 12.5.sp),
-                    color = colors.onSurfaceVariant,
-                )
-            }
-
-            if (hero.isLiveNow) {
-                Spacer(modifier = Modifier.height(14.dp))
-                CapsuleLessonProgress(
-                    progress = animatedProgress,
-                    trackColor = colors.surface.copy(alpha = 0.5f),
-                    fillColor = semantic.liveAccent,
-                )
+                if (!hero.nextLessonHint.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = hero.nextLessonHint.removePrefix("Далее: ").removePrefix("Потом: "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.80f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CapsuleLessonProgress(
+private fun GlowingLessonProgress(
     progress: Float,
     trackColor: Color,
-    fillColor: Color,
+    fillStart: Color,
+    fillEnd: Color,
     modifier: Modifier = Modifier,
 ) {
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(9.dp),
+            .height(10.dp),
     ) {
-        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+        val clamped = progress.coerceIn(0f, 1f)
+        val barHeight = 6.dp.toPx()
+        val topY = (size.height - barHeight) / 2f
+        val radius = CornerRadius(barHeight / 2f, barHeight / 2f)
+
         drawRoundRect(
             color = trackColor,
-            size = size,
+            topLeft = Offset(0f, topY),
+            size = Size(size.width, barHeight),
             cornerRadius = radius,
         )
-        val fillWidth = (size.width * progress.coerceIn(0f, 1f)).coerceAtLeast(size.height)
+
+        val fillWidth = (size.width * clamped).coerceAtLeast(barHeight)
         drawRoundRect(
-            color = fillColor,
-            size = Size(width = fillWidth, height = size.height),
+            brush = Brush.horizontalGradient(listOf(fillStart, fillEnd)),
+            topLeft = Offset(0f, topY),
+            size = Size(width = fillWidth, height = barHeight),
             cornerRadius = radius,
+        )
+
+        // Glowing endpoint dot
+        val dotX = fillWidth.coerceIn(5.dp.toPx(), size.width - 5.dp.toPx())
+        drawCircle(
+            color = fillEnd.copy(alpha = 0.35f),
+            radius = 6.5.dp.toPx(),
+            center = Offset(dotX, size.height / 2f),
+        )
+        drawCircle(
+            color = fillEnd,
+            radius = 3.6.dp.toPx(),
+            center = Offset(dotX, size.height / 2f),
         )
     }
 }
@@ -316,10 +451,27 @@ fun SegmentedLessonCard(
             .fillMaxWidth()
             .clip(shape)
             .then(
-                if (isLive) {
-                    Modifier.border(1.2.dp, semantic.liveAccent.copy(alpha = 0.65f), shape)
-                } else {
-                    Modifier
+                when {
+                    isLive -> Modifier.border(
+                        width = 1.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                semantic.liveAccent.copy(alpha = 0.72f),
+                                colors.primary.copy(alpha = 0.3f),
+                            ),
+                        ),
+                        shape = shape,
+                    )
+                    lesson.isExpanded -> Modifier.border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = shape,
+                    )
+                    else -> Modifier.border(
+                        width = 0.6.dp,
+                        color = Color.White.copy(alpha = 0.04f),
+                        shape = shape,
+                    )
                 },
             )
             .clickable {
@@ -333,16 +485,57 @@ fun SegmentedLessonCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(if (isCancelled) 0.58f else if (isPast && !lesson.isExpanded) 0.78f else 1f)
+                .alpha(if (isCancelled) 0.56f else if (isPast && !lesson.isExpanded) 0.76f else 1f)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) {
+                // Swiss Editorial timeline node + hairline rail
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(top = 4.dp, end = 10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (isLive) 10.dp else 8.dp)
+                            .clip(CircleShape)
+                            .then(
+                                when {
+                                    isLive -> Modifier
+                                        .background(semantic.liveAccent)
+                                        .border(2.dp, semantic.liveAccent.copy(alpha = 0.35f), CircleShape)
+                                    isCancelled -> Modifier
+                                        .background(semantic.cancelledContent.copy(alpha = 0.65f))
+                                    isPast -> Modifier
+                                        .background(colors.outlineVariant.copy(alpha = 0.9f))
+                                    else -> Modifier
+                                        .background(Color.Transparent)
+                                        .border(1.5.dp, colors.primary.copy(alpha = 0.7f), CircleShape)
+                                },
+                            ),
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(1.5.dp)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                when {
+                                    isLive -> semantic.liveAccent.copy(alpha = 0.7f)
+                                    isCancelled -> semantic.cancelledContent.copy(alpha = 0.35f)
+                                    isPast -> colors.outlineVariant.copy(alpha = 0.5f)
+                                    else -> colors.primary.copy(alpha = 0.25f)
+                                },
+                            ),
+                    )
+                }
+
                 // Time & order column (tabular numerals)
                 Column(
-                    modifier = Modifier.width(56.dp),
+                    modifier = Modifier.width(52.dp),
                     horizontalAlignment = Alignment.Start,
                 ) {
                     Text(
@@ -369,7 +562,7 @@ fun SegmentedLessonCard(
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = "${lesson.orderNumber}",
+                            text = "#${lesson.orderNumber}",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isLive) semantic.liveAccent else colors.onSurfaceVariant,
                         )
@@ -411,9 +604,8 @@ fun SegmentedLessonCard(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
 
-                    // Room + status chip line
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -472,7 +664,6 @@ fun SegmentedLessonCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Right grade badge(s) + expand chevron
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -495,7 +686,6 @@ fun SegmentedLessonCard(
                 }
             }
 
-            // Expandable detail section
             AnimatedVisibility(
                 visible = lesson.isExpanded,
                 enter = expandVertically(KlawdEMotion.SpatialIntSize) + fadeIn(),
@@ -529,22 +719,23 @@ fun SegmentedLessonCard(
                         }
                     }
 
-                    // Teacher & building info
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = lesson.teacher,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
+                    if (lesson.teacher.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = lesson.teacher,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurface,
+                            )
+                        }
                     }
 
                     if (lesson.hasMeshLibraryMaterial) {
@@ -556,7 +747,6 @@ fun SegmentedLessonCard(
                         )
                     }
 
-                    // Grade comments if present
                     lesson.grades.filter { !it.teacherComment.isNullOrBlank() || it.workType.isNotBlank() }.forEach { g ->
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -587,7 +777,6 @@ fun SegmentedLessonCard(
                         }
                     }
 
-                    // Homework preview card with local checkbox & copy
                     lesson.homework?.let { hw ->
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -713,7 +902,7 @@ fun GradeBadgePill(
 
 @Composable
 private fun StatusPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     text: String,
     containerColor: Color,
     contentColor: Color,
@@ -742,7 +931,7 @@ private fun StatusPill(
 
 @Composable
 private fun MetaPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     text: String,
     containerColor: Color,
     contentColor: Color,

@@ -11,6 +11,7 @@ import com.example.data.local.ProfileEntity
 import com.example.data.local.SchoolEventUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -42,6 +43,15 @@ sealed interface RemoteResult<out T> {
 class MeshRemoteDataSource(
     private val tokenProvider: suspend () -> String?,
     private val cookieProvider: suspend () -> String? = { null },
+    private val webBalanceFallback: (
+        suspend (
+            targetIds: Set<String>,
+            profileId: String,
+            contingentGuid: String?,
+            token: String?,
+            cookies: String?,
+        ) -> MoskvenokWebResolver.WebResolveOutcome?
+    )? = null,
 ) {
 
     @Volatile
@@ -50,7 +60,11 @@ class MeshRemoteDataSource(
     @Volatile
     private var cachedAccountRole: String = "student"
 
+    @Volatile
+    private var cachedRawProfileJson: String? = null
+
     private val contingentGuidByStudentId = ConcurrentHashMap<String, String>()
+    private val contractIdByStudentId = ConcurrentHashMap<String, String>()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
@@ -69,10 +83,12 @@ class MeshRemoteDataSource(
         )
         return when (result) {
             is RemoteResult.Success -> {
+                cachedRawProfileJson = result.data
                 val ctx = MeshJsonParser.extractAccountContext(result.data)
                 cachedAccountProfileId = ctx.accountProfileId
                 cachedAccountRole = ctx.role
                 contingentGuidByStudentId.putAll(ctx.contingentGuidByStudentId)
+                contractIdByStudentId.putAll(ctx.contractIdByStudentId)
                 val profiles = MeshJsonParser.parseProfiles(result.data)
                 if (profiles.isEmpty()) {
                     RemoteResult.Failure("Профиль получен, но список учеников пуст")
@@ -267,104 +283,419 @@ class MeshRemoteDataSource(
         fromIso: String,
         toIso: String,
     ): RemoteResult<MeshJsonParser.ParsedBilling> {
-        val rangeQuery = mapOf(
-            "student_id" to profileId,
-            "from" to fromIso,
-            "to" to toIso,
-        )
-        val idOnlyQuery = mapOf("student_id" to profileId)
+        ensureAccountContext()
+        val guid = contingentGuidByStudentId[profileId]
+        val realContractId = contractIdByStudentId[profileId]
+        val targetIds = setOfNotNull(profileId, guid, realContractId, cachedAccountProfileId)
 
         var bestBalance: Int? = null
         val txAccum = ArrayList<MoskvenokTxUi>()
+        val discoveredClientIds = LinkedHashSet<String>()
+        val discoveredContractIds = LinkedHashSet<String>()
+        realContractId?.let { discoveredContractIds += it }
         var anySuccess = false
-        var lastErr: String? = null
+        val trace = ArrayList<String>()
 
-        val daysRes = executeWithFallback(
-            listOf(
-                Triple(MeshApiConfig.PATH_DAYS_BALANCE_INFO, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery),
-                Triple(MeshApiConfig.PATH_DAYS_BALANCE_INFO_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, rangeQuery),
-                Triple(MeshApiConfig.PATH_MEAL_ORDERS, MeshApiConfig.SUBSYSTEM_WEB, mapOf("student_id" to profileId, "date" to toIso)),
-            ),
-        )
-        if (daysRes is RemoteResult.Success) {
+        fun absorbBalanceResponse(raw: String, label: String): Boolean {
             anySuccess = true
-            val parsed = MeshJsonParser.parseBilling(daysRes.data, assumeKopecks = true)
-            if (parsed.balanceRub != null) bestBalance = parsed.balanceRub
+            val parsed = MeshJsonParser.parseBilling(raw, assumeKopecks = true, targetIds = targetIds)
+            val candidate = parsed.balanceRub
+            if (candidate != null) {
+                if (bestBalance == null || (bestBalance == 0 && candidate != 0)) {
+                    bestBalance = candidate
+                }
+            } else {
+                trace += "$label:${MeshJsonParser.summarizeJsonStructure(raw)}"
+            }
             txAccum += parsed.transactions
-        } else if (daysRes is RemoteResult.Failure) {
-            lastErr = daysRes.message
+            discoveredClientIds += parsed.discoveredClientIds
+            parsed.discoveredContractIds.forEach { cid ->
+                if (cid != guid) {
+                    discoveredContractIds += cid
+                    contractIdByStudentId.putIfAbsent(profileId, cid)
+                }
+            }
+            return candidate != null
         }
 
-        if (bestBalance == null) {
-            val balRes = executeWithFallback(
-                listOf(
-                    Triple(MeshApiConfig.PATH_BILLING_BALANCE, MeshApiConfig.SUBSYSTEM_WEB, idOnlyQuery),
-                    Triple(MeshApiConfig.PATH_BILLING_BALANCE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, idOnlyQuery),
-                ),
-            )
-            if (balRes is RemoteResult.Success) {
-                anySuccess = true
-                val parsed = MeshJsonParser.parseBilling(balRes.data, assumeKopecks = true)
-                if (parsed.balanceRub != null) bestBalance = parsed.balanceRub
-                txAccum += parsed.transactions
-            } else if (balRes is RemoteResult.Failure) {
-                lastErr = balRes.message
+        data class BillingProbe(
+            val label: String,
+            val baseUrl: String,
+            val path: String,
+            val subsystem: String?,
+            val query: Map<String, String>,
+        )
+
+        suspend fun runProbe(probe: BillingProbe) {
+            when (val res = executeGet(probe.path, probe.subsystem, probe.query, probe.baseUrl)) {
+                is RemoteResult.Success -> {
+                    synchronized(trace) {
+                        absorbBalanceResponse(res.data, probe.label)
+                    }
+                }
+                RemoteResult.Unauthorized -> {
+                    synchronized(trace) {
+                        trace += "${probe.label}:401/403"
+                    }
+                }
+                is RemoteResult.Failure -> {
+                    val codeTag = res.message.substringBefore(" (").removePrefix("HTTP ")
+                    synchronized(trace) {
+                        trace += "${probe.label}:$codeTag"
+                    }
+                }
+                RemoteResult.NotConfigured -> Unit
             }
         }
 
+        suspend fun runProbesBatched(probes: List<BillingProbe>, stopOnAnyBalance: Boolean = true) {
+            for (batch in probes.chunked(6)) {
+                coroutineScope {
+                    batch.map { probe -> async { runProbe(probe) } }.awaitAll()
+                }
+                if (stopOnAnyBalance && bestBalance != null && bestBalance != 0) break
+            }
+        }
+
+        // Phase 0: Check cached /profile response first (zero network cost)
+        cachedRawProfileJson?.let { raw ->
+            absorbBalanceResponse(raw, "profile")
+        }
+
+        // Phase 1: If no real contract_id or balance yet, inspect mobile profile, person_details & contracts
+        if (bestBalance == null || discoveredContractIds.isEmpty()) {
+            val discoveryProbes = buildList {
+                add(BillingProbe("m_profile", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_PROFILE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, emptyMap()))
+                add(BillingProbe("acl_info", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_PROFILE_INFO, MeshApiConfig.SUBSYSTEM_WEB, emptyMap()))
+                if (!guid.isNullOrBlank()) {
+                    val pdQuery = buildMap {
+                        put("contingent_guid", guid)
+                        cachedAccountProfileId?.let { put("profile_id", it) }
+                    }
+                    add(BillingProbe("person_web", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_PERSON_DETAILS_WEB, MeshApiConfig.SUBSYSTEM_WEB, pdQuery))
+                    add(BillingProbe("person_mob", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_PERSON_DETAILS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, pdQuery))
+                }
+                add(BillingProbe("contracts_w", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_CONTRACTS_WEB, MeshApiConfig.SUBSYSTEM_WEB, mapOf("student_id" to profileId)))
+                add(BillingProbe("contracts_m", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_CONTRACTS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, mapOf("student_id" to profileId)))
+            }
+            runProbesBatched(discoveryProbes)
+        }
+
+        val currentContract = discoveredContractIds.firstOrNull() ?: contractIdByStudentId[profileId]
+
+        // Phase 2: Primary meals & Moskvenok balance endpoints (strictly clean query params, NEVER bogus contract_id=guid!)
+        if (bestBalance == null || bestBalance == 0) {
+            val primaryBalanceProbes = ArrayList<BillingProbe>().apply {
+                val clientQueries = buildList {
+                    if (!guid.isNullOrBlank()) add("guid" to mapOf("person_id" to guid))
+                    if (!currentContract.isNullOrBlank()) add("cid" to mapOf("contract_id" to currentContract))
+                    add("sid" to mapOf("student_id" to profileId))
+                    add("all" to emptyMap())
+                }
+                for ((qTag, q) in clientQueries) {
+                    add(BillingProbe("meals1_w_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V1, MeshApiConfig.SUBSYSTEM_WEB, q))
+                    add(BillingProbe("meals1_m_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V1, MeshApiConfig.SUBSYSTEM_MOBILE, q))
+                    add(BillingProbe("meals1_n_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V1, null, q))
+                    add(BillingProbe("meals1_d_$qTag", MeshApiConfig.DNEVNIK_BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V1, MeshApiConfig.SUBSYSTEM_DNEVNIK, q))
+                    add(BillingProbe("meals1_dm_$qTag", MeshApiConfig.DNEVNIK_BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V1, MeshApiConfig.SUBSYSTEM_MOBILE, q))
+                    add(BillingProbe("meals1_dn_$qTag", MeshApiConfig.DNEVNIK_BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V1, null, q))
+                    add(BillingProbe("meals2_m_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V2, MeshApiConfig.SUBSYSTEM_MOBILE, q))
+                    add(BillingProbe("meals2_w_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V2, MeshApiConfig.SUBSYSTEM_WEB, q))
+                    add(BillingProbe("meals2_d_$qTag", MeshApiConfig.DNEVNIK_BASE_URL, MeshApiConfig.PATH_MEALS_CLIENTS_V2, MeshApiConfig.SUBSYSTEM_MOBILE, q))
+                }
+                if (!guid.isNullOrBlank()) {
+                    add(BillingProbe("meals1_path", MeshApiConfig.BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$guid", MeshApiConfig.SUBSYSTEM_WEB, emptyMap()))
+                    add(BillingProbe("meals1_dpath", MeshApiConfig.DNEVNIK_BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$guid", null, emptyMap()))
+                    add(BillingProbe("meals2_path", MeshApiConfig.BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V2}/$guid", MeshApiConfig.SUBSYSTEM_MOBILE, emptyMap()))
+                }
+
+                val statusQueries = buildList {
+                    if (!currentContract.isNullOrBlank()) {
+                        add(
+                            "cid" to buildMap {
+                                put("contract_id", currentContract)
+                                cachedAccountProfileId?.let { put("profile_id", it) }
+                            },
+                        )
+                    }
+                    add(
+                        "sid" to buildMap {
+                            cachedAccountProfileId?.let { put("profile_id", it) }
+                            put("student_id", profileId)
+                        },
+                    )
+                    cachedAccountProfileId?.let { add("pid" to mapOf("profile_id" to it)) }
+                }
+                for ((qTag, sq) in statusQueries) {
+                    add(BillingProbe("status_w_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_FAMILY_STATUS_WEB, MeshApiConfig.SUBSYSTEM_WEB, sq))
+                    add(BillingProbe("status_m_$qTag", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_FAMILY_STATUS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, sq))
+                }
+
+                val rangeBase = buildMap {
+                    put("from", fromIso)
+                    put("to", toIso)
+                    put("student_id", profileId)
+                    if (!guid.isNullOrBlank()) put("person_id", guid)
+                    if (!currentContract.isNullOrBlank()) put("contract_id", currentContract)
+                }
+                add(BillingProbe("days_w", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_DAYS_BALANCE_INFO, MeshApiConfig.SUBSYSTEM_WEB, rangeBase))
+                add(BillingProbe("days_m", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_DAYS_BALANCE_INFO_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, rangeBase))
+
+                val singleDay = buildMap {
+                    put("date", toIso)
+                    put("student_id", profileId)
+                    if (!guid.isNullOrBlank()) put("person_id", guid)
+                    if (!currentContract.isNullOrBlank()) put("contract_id", currentContract)
+                }
+                add(BillingProbe("day_w", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_DAY_BALANCE_INFO_WEB, MeshApiConfig.SUBSYSTEM_WEB, singleDay))
+                add(BillingProbe("day_m", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_DAY_BALANCE_INFO_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, singleDay))
+
+                val simpleIdQuery = buildMap {
+                    put("student_id", profileId)
+                    if (!currentContract.isNullOrBlank()) put("contract_id", currentContract)
+                }
+                add(BillingProbe("bill_w", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_BILLING_BALANCE, MeshApiConfig.SUBSYSTEM_WEB, simpleIdQuery))
+                add(BillingProbe("bill_m", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_BILLING_BALANCE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, simpleIdQuery))
+                add(BillingProbe("fmeal_m", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, mapOf("student_id" to profileId, "date" to toIso)))
+                add(BillingProbe("fmeal_w", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_WEB, MeshApiConfig.SUBSYSTEM_WEB, mapOf("student_id" to profileId, "date" to toIso)))
+            }
+
+            runProbesBatched(primaryBalanceProbes)
+        }
+
+        // Phase 3: Follow up using newly discovered client_id or real contract_id
+        val resolvedClientId = discoveredClientIds.firstOrNull()
+        val resolvedContractId = discoveredContractIds.firstOrNull() ?: currentContract
+
+        if (bestBalance == null && (resolvedClientId != null || resolvedContractId != null)) {
+            val followUps = buildList {
+                if (resolvedClientId != null) {
+                    add(BillingProbe("c_det_w", MeshApiConfig.BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$resolvedClientId", MeshApiConfig.SUBSYSTEM_WEB, emptyMap()))
+                    add(BillingProbe("c_det_d", MeshApiConfig.DNEVNIK_BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$resolvedClientId", MeshApiConfig.SUBSYSTEM_DNEVNIK, emptyMap()))
+                    add(BillingProbe("c_bal_w", MeshApiConfig.BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$resolvedClientId/balance", MeshApiConfig.SUBSYSTEM_WEB, emptyMap()))
+                    add(BillingProbe("c_bal_d", MeshApiConfig.DNEVNIK_BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$resolvedClientId/balance", MeshApiConfig.SUBSYSTEM_DNEVNIK, emptyMap()))
+                }
+                if (resolvedContractId != null) {
+                    val sq = buildMap {
+                        put("contract_id", resolvedContractId)
+                        cachedAccountProfileId?.let { put("profile_id", it) }
+                    }
+                    add(BillingProbe("st_cid_w", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_FAMILY_STATUS_WEB, MeshApiConfig.SUBSYSTEM_WEB, sq))
+                    add(BillingProbe("st_cid_m", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_FAMILY_STATUS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, sq))
+                }
+            }
+            runProbesBatched(followUps)
+        }
+
+        // Phase 4: Probe transaction history if still empty
         if (txAccum.isEmpty()) {
-            val opsRes = executeWithFallback(
-                listOf(
-                    Triple(MeshApiConfig.PATH_BILLING_OPERATIONS, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery),
-                    Triple(MeshApiConfig.PATH_BILLING_OPERATIONS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, rangeQuery),
-                    Triple(MeshApiConfig.PATH_BILLING_TRANSACTIONS, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery),
-                ),
-            )
-            if (opsRes is RemoteResult.Success) {
-                anySuccess = true
-                val parsed = MeshJsonParser.parseBilling(opsRes.data, assumeKopecks = true)
-                if (bestBalance == null && parsed.balanceRub != null) bestBalance = parsed.balanceRub
-                txAccum += parsed.transactions
-            } else if (opsRes is RemoteResult.Failure) {
-                lastErr = opsRes.message
+            val rangeQuery = buildMap {
+                put("student_id", profileId)
+                if (resolvedContractId != null) put("contract_id", resolvedContractId)
+                if (resolvedClientId != null) put("client_id", resolvedClientId)
+                if (!guid.isNullOrBlank()) put("person_id", guid)
+                put("from", fromIso)
+                put("to", toIso)
+            }
+            val txProbes = ArrayList<BillingProbe>().apply {
+                if (resolvedClientId != null) {
+                    add(BillingProbe("tx_cw", MeshApiConfig.BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$resolvedClientId/transactions", MeshApiConfig.SUBSYSTEM_WEB, mapOf("from" to fromIso, "to" to toIso)))
+                    add(BillingProbe("tx_cd", MeshApiConfig.DNEVNIK_BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$resolvedClientId/transactions", MeshApiConfig.SUBSYSTEM_DNEVNIK, mapOf("from" to fromIso, "to" to toIso)))
+                }
+                add(BillingProbe("tx_m1", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_TRANSACTIONS_V1, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery))
+                add(BillingProbe("tx_op1", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_OPERATIONS_V1, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery))
+                add(BillingProbe("tx_bw", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_BILLING_OPERATIONS, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery))
+                add(BillingProbe("tx_bm", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_BILLING_OPERATIONS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, rangeQuery))
+                add(BillingProbe("tx_bt", MeshApiConfig.BASE_URL, MeshApiConfig.PATH_BILLING_TRANSACTIONS, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery))
+            }
+            runProbesBatched(txProbes, stopOnAnyBalance = false)
+        }
+
+        // Phase 5: Live WebView browser fallback on school.mos.ru if REST endpoints still yielded null balance
+        var webDiag: String? = null
+        val fallback = webBalanceFallback
+        if (bestBalance == null && fallback != null) {
+            val webOutcome = runCatching {
+                fallback(
+                    targetIds,
+                    profileId,
+                    guid,
+                    tokenProvider(),
+                    cookieProvider(),
+                )
+            }.getOrNull()
+            if (webOutcome != null) {
+                if (webOutcome.canteenMenu.isNotEmpty()) {
+                    cachedWebMenusByProfileId[profileId] = webOutcome.canteenMenu
+                }
+                webOutcome.billing?.let { wb ->
+                    if (wb.balanceRub != null) {
+                        bestBalance = wb.balanceRub
+                        anySuccess = true
+                    }
+                    txAccum += wb.transactions
+                    discoveredClientIds += wb.discoveredClientIds
+                    discoveredContractIds += wb.discoveredContractIds
+                    wb.discoveredContractIds.forEach { cid ->
+                        if (cid != guid) contractIdByStudentId.putIfAbsent(profileId, cid)
+                    }
+                    wb.discoveredClientIds.firstOrNull()?.let { clId ->
+                        discoveredClientIdByStudentId.putIfAbsent(profileId, clId)
+                    }
+                }
+                webDiag = webOutcome.diagnostic
             }
         }
 
-        return if (anySuccess) {
-            RemoteResult.Success(MeshJsonParser.ParsedBilling(bestBalance, txAccum.distinctBy { it.id }))
+        resolvedClientId?.let { discoveredClientIdByStudentId.putIfAbsent(profileId, it) }
+        discoveredClientIds.firstOrNull()?.let { discoveredClientIdByStudentId.putIfAbsent(profileId, it) }
+
+        val diag = if (bestBalance == null) {
+            val topTrace = synchronized(trace) { trace.distinct().take(3).joinToString(", ") }
+            listOfNotNull(
+                webDiag,
+                topTrace.takeIf { it.isNotBlank() }?.let { "REST: $it" },
+            ).joinToString(" • ").ifBlank { "Баланс Москвёнка недоступен" }
         } else {
-            RemoteResult.Failure(lastErr ?: "Данные Москвёнка недоступны")
+            null
+        }
+
+        return if (anySuccess || bestBalance != null) {
+            RemoteResult.Success(
+                MeshJsonParser.ParsedBilling(
+                    balanceRub = bestBalance,
+                    transactions = txAccum.distinctBy { it.id },
+                    discoveredClientIds = discoveredClientIds.toList(),
+                    discoveredContractIds = discoveredContractIds.toList(),
+                    diagnosticNote = diag,
+                ),
+            )
+        } else {
+            RemoteResult.Failure(diag ?: "Данные Москвёнка недоступны")
         }
     }
+
+    private val discoveredClientIdByStudentId = ConcurrentHashMap<String, String>()
+    private val cachedWebMenusByProfileId = ConcurrentHashMap<String, List<MealItemUi>>()
 
     suspend fun fetchMeals(
         profileId: String,
         dateIso: String,
+    ): RemoteResult<List<MealItemUi>> = fetchMealsWeek(profileId, listOf(dateIso))
+
+    suspend fun fetchMealsWeek(
+        profileId: String,
+        weekDates: List<String>,
     ): RemoteResult<List<MealItemUi>> {
-        val dateQuery = mapOf("student_id" to profileId, "date" to dateIso)
-        val rangeQuery = mapOf("student_id" to profileId, "from" to dateIso, "to" to dateIso)
-        val candidates = listOf(
-            Triple(MeshApiConfig.PATH_MEALS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, dateQuery),
-            Triple(MeshApiConfig.PATH_MEALS_WEB, MeshApiConfig.SUBSYSTEM_WEB, dateQuery),
-            Triple(MeshApiConfig.PATH_MENU_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, dateQuery),
-            Triple(MeshApiConfig.PATH_MENU_WEB, MeshApiConfig.SUBSYSTEM_WEB, dateQuery),
-            Triple(MeshApiConfig.PATH_MEALS_WEB, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery),
+        ensureAccountContext()
+        val dates = weekDates.ifEmpty { listOf(DateUtil.todayIso()) }
+        val fromIso = dates.first()
+        val toIso = dates.last()
+        val guid = contingentGuidByStudentId[profileId]
+        val realContractId = contractIdByStudentId[profileId]?.takeIf { it.isNotBlank() && it != guid }
+        val realClientId = discoveredClientIdByStudentId[profileId]?.takeIf { it.isNotBlank() }
+
+        data class MealProbe(
+            val baseUrl: String,
+            val path: String,
+            val subsystem: String?,
+            val query: Map<String, String>,
+            val fallbackDateIso: String,
         )
-        var anyOk = false
-        var lastErr: String? = null
-        for ((path, sub, q) in candidates) {
-            when (val res = executeGet(path, sub, q)) {
-                is RemoteResult.Success -> {
-                    anyOk = true
-                    val parsed = MeshJsonParser.parseMeals(res.data)
-                    if (parsed.isNotEmpty()) return RemoteResult.Success(parsed)
-                }
-                is RemoteResult.Failure -> lastErr = res.message
-                else -> Unit
+
+        val rangeQuery = buildMap {
+            put("student_id", profileId)
+            if (!guid.isNullOrBlank()) put("person_id", guid)
+            if (!realContractId.isNullOrBlank()) put("contract_id", realContractId)
+            if (!realClientId.isNullOrBlank()) put("client_id", realClientId)
+            put("from", fromIso)
+            put("to", toIso)
+        }
+        val datesListQuery = buildMap {
+            put("student_id", profileId)
+            if (!guid.isNullOrBlank()) put("person_id", guid)
+            if (!realContractId.isNullOrBlank()) put("contract_id", realContractId)
+            put("dates", dates.joinToString(","))
+        }
+
+        val rangeProbes = buildList {
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_WEB, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, rangeQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_WEB, MeshApiConfig.SUBSYSTEM_WEB, datesListQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, datesListQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MENU_WEB, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MENU_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, rangeQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MENU_V1, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery, fromIso))
+            add(MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MENU_V2, MeshApiConfig.SUBSYSTEM_MOBILE, rangeQuery, fromIso))
+            add(MealProbe(MeshApiConfig.DNEVNIK_BASE_URL, MeshApiConfig.PATH_MEALS_MENU_V1, MeshApiConfig.SUBSYSTEM_DNEVNIK, rangeQuery, fromIso))
+            if (!realClientId.isNullOrBlank()) {
+                val clientRange = mapOf("from" to fromIso, "to" to toIso)
+                add(MealProbe(MeshApiConfig.BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$realClientId/menu", MeshApiConfig.SUBSYSTEM_WEB, clientRange, fromIso))
+                add(MealProbe(MeshApiConfig.DNEVNIK_BASE_URL, "${MeshApiConfig.PATH_MEALS_CLIENTS_V1}/$realClientId/menu", MeshApiConfig.SUBSYSTEM_DNEVNIK, clientRange, fromIso))
             }
         }
-        return if (anyOk) {
-            RemoteResult.Success(emptyList())
+
+        val collected = ArrayList<MealItemUi>()
+        var anyOk = false
+        var lastErr: String? = null
+
+        suspend fun runMealBatch(probes: List<MealProbe>) {
+            for (batch in probes.chunked(5)) {
+                val results = coroutineScope {
+                    batch.map { probe ->
+                        async { probe to executeGet(probe.path, probe.subsystem, probe.query, probe.baseUrl) }
+                    }.awaitAll()
+                }
+                results.forEach { (probe, res) ->
+                    when (res) {
+                        is RemoteResult.Success -> {
+                            anyOk = true
+                            val parsed = MeshJsonParser.parseMeals(res.data, fallbackDateIso = probe.fallbackDateIso)
+                            if (parsed.isNotEmpty()) {
+                                collected += parsed
+                            }
+                        }
+                        is RemoteResult.Failure -> lastErr = res.message
+                        else -> Unit
+                    }
+                }
+            }
+        }
+
+        runMealBatch(rangeProbes)
+
+        // If week-range endpoints didn't populate per-day items across days, query each school day (Mon..Sat)
+        val distinctDaysCount = collected.mapNotNull { it.dateIso.takeIf(String::isNotBlank) }.distinct().size
+        if (distinctDaysCount < 2) {
+            val schoolDays = dates.take(6)
+            val perDayProbes = schoolDays.flatMap { dayIso ->
+                val dayQuery = buildMap {
+                    put("student_id", profileId)
+                    if (!guid.isNullOrBlank()) put("person_id", guid)
+                    if (!realContractId.isNullOrBlank()) put("contract_id", realContractId)
+                    if (!realClientId.isNullOrBlank()) put("client_id", realClientId)
+                    put("date", dayIso)
+                }
+                listOf(
+                    MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_WEB, MeshApiConfig.SUBSYSTEM_WEB, dayQuery, dayIso),
+                    MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, dayQuery, dayIso),
+                    MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MEALS_MENU_V1, MeshApiConfig.SUBSYSTEM_WEB, dayQuery, dayIso),
+                    MealProbe(MeshApiConfig.BASE_URL, MeshApiConfig.PATH_MENU_WEB, MeshApiConfig.SUBSYSTEM_WEB, dayQuery, dayIso),
+                )
+            }
+            runMealBatch(perDayProbes)
+        }
+
+        if (collected.isEmpty()) {
+            cachedWebMenusByProfileId[profileId]?.takeIf { it.isNotEmpty() }?.let { webMeals ->
+                collected += webMeals
+                anyOk = true
+            }
+        }
+
+        val finalList = collected.distinctBy { "${it.dateIso}|${it.category}|${it.title}|${it.priceRub}" }
+        return if (anyOk || finalList.isNotEmpty()) {
+            RemoteResult.Success(finalList)
         } else {
             RemoteResult.Failure(lastErr ?: "Меню питания недоступно")
         }
@@ -413,28 +744,35 @@ class MeshRemoteDataSource(
         ensureAccountContext()
         val visitsFrom = DateUtil.addDays(anchorDateIso, -14)
         val billingFrom = DateUtil.addDays(anchorDateIso, -30)
+        val weekDates = DateUtil.weekDatesAround(anchorDateIso)
 
         val visitsDef = async { fetchVisits(profileId, visitsFrom, anchorDateIso) }
         val billingDef = async { fetchBilling(profileId, billingFrom, anchorDateIso) }
-        val mealsDef = async { fetchMeals(profileId, anchorDateIso) }
         val eventsDef = async { fetchNotifications(profileId, anchorDateIso) }
 
         val visitsRes = visitsDef.await()
         val billingRes = billingDef.await()
-        val mealsRes = mealsDef.await()
+        // Run meals after billing finishes so any discovered contractId/clientId/webMenu is available
+        val mealsRes = fetchMealsWeek(profileId, weekDates)
         val eventsRes = eventsDef.await()
 
+        val billingSuccess = billingRes as? RemoteResult.Success
         val errors = listOfNotNull(
             (visitsRes as? RemoteResult.Failure)?.let { "Посещаемость: ${it.message}" },
-            (billingRes as? RemoteResult.Failure)?.let { "Москвёнок: ${it.message}" },
+            when {
+                billingRes is RemoteResult.Failure -> "Москвёнок: ${billingRes.message}"
+                billingSuccess?.data?.balanceRub == null && billingSuccess?.data?.diagnosticNote != null ->
+                    "Москвёнок: ${billingSuccess.data.diagnosticNote}"
+                else -> null
+            },
             (mealsRes as? RemoteResult.Failure)?.let { "Меню: ${it.message}" },
             (eventsRes as? RemoteResult.Failure)?.let { "События: ${it.message}" },
         )
 
         CampusSnapshot(
-            balanceRub = (billingRes as? RemoteResult.Success)?.data?.balanceRub,
+            balanceRub = billingSuccess?.data?.balanceRub,
             attendance = (visitsRes as? RemoteResult.Success)?.data.orEmpty(),
-            transactions = (billingRes as? RemoteResult.Success)?.data?.transactions.orEmpty(),
+            transactions = billingSuccess?.data?.transactions.orEmpty(),
             canteenMenu = (mealsRes as? RemoteResult.Success)?.data.orEmpty(),
             events = (eventsRes as? RemoteResult.Success)?.data.orEmpty(),
             statusNote = errors.takeIf { it.isNotEmpty() }?.joinToString(" • "),
@@ -457,8 +795,9 @@ class MeshRemoteDataSource(
 
     private suspend fun executeGet(
         path: String,
-        subsystem: String,
+        subsystem: String?,
         queryParams: Map<String, String>,
+        baseUrl: String = MeshApiConfig.BASE_URL,
     ): RemoteResult<String> {
         val token = tokenProvider()?.takeIf { it.isNotBlank() }
         val cookies = cookieProvider()?.takeIf { it.isNotBlank() }
@@ -466,16 +805,24 @@ class MeshRemoteDataSource(
             return RemoteResult.Unauthorized
         }
 
-        val builder = (MeshApiConfig.BASE_URL + path).toHttpUrlOrNull()?.newBuilder()
+        val builder = (baseUrl + path).toHttpUrlOrNull()?.newBuilder()
             ?: return RemoteResult.Failure("Некорректный URL: $path")
         queryParams.forEach { (k, v) -> builder.addQueryParameter(k, v) }
 
         val requestBuilder = Request.Builder()
             .url(builder.build())
             .header(MeshApiConfig.HEADER_ACCEPT, "application/json")
-            .header(MeshApiConfig.HEADER_MES_SUBSYSTEM, subsystem)
             .header("X-Mes-Role", cachedAccountRole)
+            .header("Origin", baseUrl)
+            .header("Referer", "$baseUrl/")
             .get()
+
+        if (!subsystem.isNullOrBlank()) {
+            requestBuilder.header(MeshApiConfig.HEADER_MES_SUBSYSTEM, subsystem)
+            if (subsystem == MeshApiConfig.SUBSYSTEM_MOBILE) {
+                requestBuilder.header("client-type", "diary-mobile")
+            }
+        }
 
         if (token != null) {
             requestBuilder.header(MeshApiConfig.HEADER_AUTH_TOKEN, token)
@@ -484,8 +831,12 @@ class MeshRemoteDataSource(
         cachedAccountProfileId?.let { pid ->
             requestBuilder.header(MeshApiConfig.HEADER_PROFILE_ID, pid)
         }
-        if (cookies != null) {
-            requestBuilder.header(MeshApiConfig.HEADER_COOKIE, cookies)
+        if (baseUrl == MeshApiConfig.BASE_URL) {
+            if (cookies != null) {
+                requestBuilder.header(MeshApiConfig.HEADER_COOKIE, cookies)
+            } else if (token != null) {
+                requestBuilder.header(MeshApiConfig.HEADER_COOKIE, "aupd_token=$token")
+            }
         } else if (token != null) {
             requestBuilder.header(MeshApiConfig.HEADER_COOKIE, "aupd_token=$token")
         }

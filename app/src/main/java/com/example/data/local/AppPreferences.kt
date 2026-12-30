@@ -19,6 +19,7 @@ data class UserPreferences(
     val dynamicColor: Boolean = false,
     val palette: ThemePalette = ThemePalette.VOLT_INDIGO,
     val roundingThreshold: Float = 4.6f,
+    val instantLaunchMyId: Boolean = false,
 )
 
 class AppPreferences(
@@ -33,6 +34,7 @@ class AppPreferences(
         val ROUNDING_THRESHOLD = floatPreferencesKey("rounding_threshold")
         val ENCRYPTED_TOKEN = stringPreferencesKey("encrypted_auth_token")
         val ENCRYPTED_COOKIES = stringPreferencesKey("encrypted_session_cookies")
+        val INSTANT_LAUNCH_MYID = booleanPreferencesKey("instant_launch_myid")
     }
 
     val preferences: Flow<UserPreferences> = context.klawdEDataStore.data.map { prefs ->
@@ -45,6 +47,7 @@ class AppPreferences(
                 ?.let { name -> runCatching { ThemePalette.valueOf(name) }.getOrNull() }
                 ?: ThemePalette.VOLT_INDIGO,
             roundingThreshold = prefs[Keys.ROUNDING_THRESHOLD] ?: 4.6f,
+            instantLaunchMyId = prefs[Keys.INSTANT_LAUNCH_MYID] ?: false,
         )
     }
 
@@ -90,5 +93,9 @@ class AppPreferences(
 
     suspend fun setRoundingThreshold(threshold: Float) {
         context.klawdEDataStore.edit { it[Keys.ROUNDING_THRESHOLD] = threshold }
+    }
+
+    suspend fun setInstantLaunchMyId(enabled: Boolean) {
+        context.klawdEDataStore.edit { it[Keys.INSTANT_LAUNCH_MYID] = enabled }
     }
 }

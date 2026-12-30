@@ -29,5 +29,12 @@
     <string name="iteration_placeholder_grades_title">Оценки и аналитика</string>
     <string name="iteration_placeholder_profile_title">Профиль и Москвёнок</string>
     <string name="iteration_placeholder_body">Экран запланирован на следующую итерацию. Напишите «дальше», чтобы продолжить сборку.</string>
-    <string name="widget_description">Следующий урок, кабинет и средний балл KlawdE</string>
+    <string name="widget_description">Текущий урок, таймер до конца, прогресс и следующий урок KlawdE</string>
+    <string name="widget_day_description">Мини-расписание на сегодня с подсветкой текущего урока и балансом Москвёнка</string>
+    <string name="widget_compact_description">Компактная плитка: сколько до конца урока, средний балл и баланс</string>
+    <string name="widget_bento_description">Bento-дашборд 4×2: текущий урок, таймер, средний балл, Москвёнок и ДЗ</string>
+    <string name="cd_open_qr_pass">Открыть QR-код Москвёнок</string>
+    <string name="qr_pass_title">Москвёнок • Проход</string>
+    <string name="qr_pass_open_myid">Открыть живой QR в «Мой id»</string>
+    <string name="qr_pass_install_myid">Установить «Мой id»</string>
 </resources>

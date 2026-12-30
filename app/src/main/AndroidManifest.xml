@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <package android:name="ru.mos.myid" />
+    </queries>
+
     <application
         android:name=".KlawdEApp"
         android:allowBackup="false"
@@ -31,13 +35,50 @@
 
         <receiver
             android:name=".feature.widget.KlawdENextLessonWidgetReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:label="KlawdE • Сейчас">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/klawde_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".feature.widget.KlawdEDayScheduleWidgetReceiver"
+            android:exported="true"
+            android:label="KlawdE • День">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/klawde_widget_day_info" />
+        </receiver>
+
+        <receiver
+            android:name=".feature.widget.KlawdECompactWidgetReceiver"
+            android:exported="true"
+            android:label="KlawdE • Мини">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/klawde_widget_compact_info" />
+        </receiver>
+
+        <receiver
+            android:name=".feature.widget.KlawdEStatsDashboardWidgetReceiver"
+            android:exported="true"
+            android:label="KlawdE • Bento">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/klawde_widget_bento_info" />
         </receiver>
     </application>
 

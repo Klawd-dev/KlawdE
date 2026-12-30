@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Backup
@@ -52,26 +54,42 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.notifications.KlawdENotifier
 import com.example.feature.profile.components.AttendanceSheet
 import com.example.feature.profile.components.EventsCenterSheet
 import com.example.feature.profile.components.ManualTokenSheet
 import com.example.feature.profile.components.MeshWebViewAuthSheet
+import com.example.feature.profile.components.MoskvenokLiveBrowserSheet
+import com.example.feature.pass.MoskvenokQrTopButton
 import com.example.feature.profile.components.MoskvenokSheet
+import com.example.feature.profile.components.WidgetShowcaseSection
+import com.example.ui.components.EditorialIconOrb
+import com.example.ui.components.KlawdEAmbientBackdrop
+import com.example.ui.components.LocalArtworkBackdrop
+import com.example.ui.components.SwissSectionHeader
+import kotlinx.coroutines.launch
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularTimerStyle
 import com.example.ui.theme.ThemePalette
@@ -80,11 +98,15 @@ import com.example.ui.theme.segmentedCardShape
 @Composable
 fun ProfileScreen(
     viewModel: ProfileViewModel,
+    onOpenQrPass: () -> Unit = {},
+    onLongClickQrPass: () -> Unit = onOpenQrPass,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
     val context = LocalContext.current
+    var liveBrowserCredentials by remember { mutableStateOf<Pair<String?, String?>>(null to null) }
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -94,6 +116,12 @@ fun ProfileScreen(
                 title = "Уведомления KlawdE включены",
                 message = "Вы будете получать локальные сигналы о новых оценках и заменах",
             )
+        }
+    }
+
+    LaunchedEffect(state.activeSheet) {
+        if (state.activeSheet == CampusSheetType.LIVE_SYNC_BROWSER) {
+            liveBrowserCredentials = runCatching { viewModel.getAuthCredentials() }.getOrDefault(null to null)
         }
     }
 
@@ -113,10 +141,9 @@ fun ProfileScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    KlawdEAmbientBackdrop(
+        accentTop = Color(0xFF3B66FF),
+        modifier = modifier,
     ) {
         LazyColumn(
             modifier = Modifier
@@ -127,20 +154,28 @@ fun ProfileScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "profile_header", contentType = "header") {
-                Column(
+                Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = "Профиль",
-                        style = MaterialTheme.typography.displayMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Аккаунты, кампус и оформление",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Профиль",
+                            style = MaterialTheme.typography.displayMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "Аккаунты, кампус и оформление",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    MoskvenokQrTopButton(
+                        onClick = onOpenQrPass,
+                        onLongClick = onLongClickQrPass,
                     )
                 }
             }
@@ -186,14 +221,20 @@ fun ProfileScreen(
                     state.isCampusLoading -> "Загрузка…"
                     else -> "Нет данных"
                 }
+                val menuDaysCount = remember(state.canteenMenu) {
+                    state.canteenMenu.map { it.dateIso }.filter { it.isNotBlank() }.distinct().size
+                }
                 val menuValue = when {
-                    state.canteenMenu.isNotEmpty() -> "${state.canteenMenu.size} поз."
+                    state.canteenMenu.isNotEmpty() && menuDaysCount > 1 ->
+                        "$menuDaysCount дн. • ${state.canteenMenu.size} бл."
+                    state.canteenMenu.isNotEmpty() -> "${state.canteenMenu.size} блюд"
                     state.isCampusLoading -> "Загрузка…"
-                    else -> "—"
+                    else -> "Открыть"
                 }
                 CampusQuickGrid(
                     balanceRub = state.activeProfile?.moskvenokBalanceRub ?: 0,
                     balanceLoaded = state.balanceLoadedFromServer,
+                    isCampusLoading = state.isCampusLoading,
                     attendanceValue = attendanceValue,
                     menuValue = menuValue,
                     unreadEvents = state.unreadEventsCount,
@@ -206,10 +247,23 @@ fun ProfileScreen(
                 )
             }
 
+            // Home-screen Bento widgets carousel with one-tap pinning
+            item(key = "widgets_showcase", contentType = "widgets") {
+                WidgetShowcaseSection(
+                    onMessage = { msg ->
+                        snackbarScope.launch { snackbarHostState.showSnackbar(msg) }
+                    },
+                )
+            }
+
             // Auth & Session section
             item(key = "auth_section", contentType = "section") {
-                SectionTitle("Авторизация и данные", Modifier.padding(horizontal = 20.dp))
-                Spacer(modifier = Modifier.height(8.dp))
+                SwissSectionHeader(
+                    kicker = "Сессия",
+                    title = "Авторизация и данные",
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -283,8 +337,12 @@ fun ProfileScreen(
 
             // Appearance & Expressive Theme section
             item(key = "theme_section", contentType = "section") {
-                SectionTitle("Оформление M3 Expressive", Modifier.padding(horizontal = 20.dp))
-                Spacer(modifier = Modifier.height(8.dp))
+                SwissSectionHeader(
+                    kicker = "Стиль",
+                    title = "Оформление",
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -401,6 +459,13 @@ fun ProfileScreen(
                 isLoading = state.isCampusLoading,
                 statusNote = state.campusStatusNote,
                 onRefresh = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
+                onOpenQrPass = {
+                    viewModel.onIntent(ProfileUiIntent.DismissSheet)
+                    onOpenQrPass()
+                },
+                onOpenLiveBrowser = {
+                    viewModel.onIntent(ProfileUiIntent.OpenLiveBrowser(CampusSheetType.MOSKVENOK))
+                },
                 onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
             )
             CampusSheetType.CANTEEN -> MoskvenokSheet(
@@ -412,6 +477,13 @@ fun ProfileScreen(
                 isLoading = state.isCampusLoading,
                 statusNote = state.campusStatusNote,
                 onRefresh = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
+                onOpenQrPass = {
+                    viewModel.onIntent(ProfileUiIntent.DismissSheet)
+                    onOpenQrPass()
+                },
+                onOpenLiveBrowser = {
+                    viewModel.onIntent(ProfileUiIntent.OpenLiveBrowser(CampusSheetType.CANTEEN))
+                },
                 onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
             )
             CampusSheetType.EVENTS -> EventsCenterSheet(
@@ -434,6 +506,15 @@ fun ProfileScreen(
                 },
                 onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
             )
+            CampusSheetType.LIVE_SYNC_BROWSER -> MoskvenokLiveBrowserSheet(
+                profileId = state.activeProfile?.id.orEmpty(),
+                authToken = liveBrowserCredentials.first,
+                rawCookies = liveBrowserCredentials.second,
+                onCaptured = { bal, tx, menu ->
+                    viewModel.onIntent(ProfileUiIntent.OnLiveBrowserCaptured(bal, tx, menu))
+                },
+                onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
+            )
             CampusSheetType.NONE -> Unit
         }
     }
@@ -445,26 +526,51 @@ private fun ActiveProfileHeroCard(
     hasToken: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     val semantic = LocalGradeColors.current
 
+    val heroShape = RoundedCornerShape(30.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(30.dp))
-            .background(
-                brush = Brush.linearGradient(
-                    listOf(colors.primaryContainer, colors.surfaceContainerHigh),
+            .clip(heroShape)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.26f),
+                        semantic.liveAccent.copy(alpha = 0.24f),
+                        Color.White.copy(alpha = 0.04f),
+                    ),
                 ),
-            )
-            .padding(20.dp),
+                shape = heroShape,
+            ),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        LocalArtworkBackdrop(
+            resId = R.drawable.img_grades_cobalt_wave_1798625733516,
+            modifier = Modifier.matchParentSize(),
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color(0xFF06080E).copy(alpha = 0.72f),
+                            Color(0xFF06080E).copy(alpha = 0.28f),
+                        ),
+                    ),
+                ),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(20.dp),
+        ) {
             Box(
                 modifier = Modifier
                     .size(58.dp)
                     .clip(CircleShape)
-                    .background(semantic.liveAccent),
+                    .background(semantic.liveAccent)
+                    .border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -478,29 +584,29 @@ private fun ActiveProfileHeroCard(
                 Text(
                     text = profile.fullName,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.onSurface,
+                    color = Color(0xFFF3F4FA),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = profile.className,
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.onPrimaryContainer,
+                    color = Color(0xFFD5DBEC),
                 )
                 Text(
                     text = profile.schoolName,
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    color = Color(0xFF9EA5BA),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(7.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusChip("МЭШ ОНЛАЙН", semantic.liveAccent.copy(alpha = 0.2f), semantic.liveAccent)
+                    StatusChip("★ ${profile.averageGradeFormatted}", semantic.liveAccent.copy(alpha = 0.24f), semantic.liveAccent)
                     StatusChip(
                         if (hasToken) "Keystore ✓" else "Без токена",
-                        colors.surface.copy(alpha = 0.45f),
-                        colors.onSurface,
+                        Color.White.copy(alpha = 0.14f),
+                        Color(0xFFF3F4FA),
                     )
                 }
             }
@@ -509,14 +615,19 @@ private fun ActiveProfileHeroCard(
 }
 
 @Composable
-private fun StatusChip(text: String, bg: androidx.compose.ui.graphics.Color, fg: androidx.compose.ui.graphics.Color) {
+private fun StatusChip(text: String, bg: Color, fg: Color) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
+            .border(1.dp, fg.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
-        Text(text = text, style = MaterialTheme.typography.labelSmall, color = fg)
+        Text(
+            text = text,
+            style = TabularTimerStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+            color = fg,
+        )
     }
 }
 
@@ -534,7 +645,7 @@ private fun ProfileSwitchChip(
             .clip(shape)
             .then(
                 if (profile.isActive) Modifier.border(1.dp, colors.primary.copy(alpha = 0.6f), shape)
-                else Modifier,
+                else Modifier.border(1.dp, Color.White.copy(alpha = 0.06f), shape),
             )
             .clickable(onClick = onClick)
             .testTag("switch_profile_${profile.id}"),
@@ -557,6 +668,7 @@ private fun ProfileSwitchChip(
 private fun CampusQuickGrid(
     balanceRub: Int,
     balanceLoaded: Boolean,
+    isCampusLoading: Boolean,
     attendanceValue: String,
     menuValue: String,
     unreadEvents: Int,
@@ -567,12 +679,20 @@ private fun CampusQuickGrid(
     onEvents: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val semantic = LocalGradeColors.current
+    val colors = MaterialTheme.colorScheme
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             QuickTile(
                 icon = Icons.Rounded.AccountBalanceWallet,
                 title = "Москвёнок",
-                value = if (balanceLoaded) "$balanceRub ₽" else "—",
+                subtitle = "Карта и траты",
+                value = when {
+                    balanceLoaded -> "$balanceRub ₽"
+                    isCampusLoading -> "Загрузка…"
+                    else -> "Нет данных"
+                },
+                accent = semantic.liveAccent,
                 onClick = onMoskvenok,
                 testTag = "tile_moskvenok",
                 modifier = Modifier.weight(1f),
@@ -580,17 +700,21 @@ private fun CampusQuickGrid(
             QuickTile(
                 icon = Icons.Rounded.Badge,
                 title = "Посещаемость",
+                subtitle = "Турникеты",
                 value = attendanceValue,
+                accent = colors.primary,
                 onClick = onAttendance,
                 testTag = "tile_attendance",
                 modifier = Modifier.weight(1f),
             )
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             QuickTile(
                 icon = Icons.Rounded.Restaurant,
-                title = "Меню питания",
+                title = "Столовая",
+                subtitle = "Меню по дням",
                 value = menuValue,
+                accent = Color(0xFFFFC857),
                 onClick = onCanteen,
                 testTag = "tile_canteen",
                 modifier = Modifier.weight(1f),
@@ -598,11 +722,13 @@ private fun CampusQuickGrid(
             QuickTile(
                 icon = Icons.Rounded.Notifications,
                 title = "События",
+                subtitle = "Лента МЭШ",
                 value = when {
                     unreadEvents > 0 -> "$unreadEvents новых"
                     totalEvents > 0 -> "$totalEvents всего"
                     else -> "Нет новых"
                 },
+                accent = Color(0xFFA78BFA),
                 onClick = onEvents,
                 testTag = "tile_events",
                 modifier = Modifier.weight(1f),
@@ -615,18 +741,31 @@ private fun CampusQuickGrid(
 private fun QuickTile(
     icon: ImageVector,
     title: String,
+    subtitle: String,
     value: String,
+    accent: Color,
     onClick: () -> Unit,
     testTag: String,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(26.dp)
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = colors.surfaceContainer,
+        shape = shape,
+        color = colors.surfaceContainer.copy(alpha = 0.92f),
         modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
+            .clip(shape)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        accent.copy(alpha = 0.36f),
+                        Color.White.copy(alpha = 0.05f),
+                    ),
+                ),
+                shape = shape,
+            )
             .clickable {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -634,15 +773,45 @@ private fun QuickTile(
             .testTag(testTag),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = colors.primary,
-                modifier = Modifier.size(22.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                EditorialIconOrb(
+                    icon = icon,
+                    tint = accent,
+                    size = 38.dp,
+                    iconSize = 19.dp,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onSurface,
+                maxLines = 1,
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(text = title, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            Text(text = value, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = value,
+                style = TabularTimerStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -675,6 +844,7 @@ private fun SettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
+            .border(1.dp, Color.White.copy(alpha = 0.04f), shape)
             .clickable(onClick = onClick)
             .testTag(testTag),
     ) {
@@ -684,17 +854,23 @@ private fun SettingsActionRow(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
+            EditorialIconOrb(
+                icon = icon,
                 tint = colors.primary,
-                modifier = Modifier.size(22.dp),
+                size = 36.dp,
+                iconSize = 18.dp,
             )
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

@@ -80,6 +80,7 @@ data class LiveLessonHeroUi(
     val countdownCaption: String,   // "до звонка" | "до начала"
     val progress: Float,            // 0f..1f
     val isLiveNow: Boolean,
+    val nextLessonHint: String? = null,
 )
 
 @Immutable
@@ -100,9 +101,17 @@ data class ScheduleUiState(
     val isSyncing: Boolean = false,
     val offlineBannerMessage: String? = null,
     val lastSyncTimeFormatted: String = "—",
+    val isTodaySelected: Boolean = true,
+    val campusBalanceRub: Int = 0,
+    val campusBalanceLoaded: Boolean = false,
+    val campusMenuCount: Int = 0,
+    val campusMenuDaysCount: Int = 0,
     val weekDays: List<DayChipUi> = emptyList(),
     val liveHero: LiveLessonHeroUi? = null,
     val lessons: List<LessonItemUi> = emptyList(),
+    val dayHomeworkDone: Int = 0,
+    val dayHomeworkTotal: Int = 0,
+    val dayTimeSpanLabel: String = "—",
     val bellSlots: List<BellSlotUi> = emptyList(),
     val showBellSheet: Boolean = false,
 )

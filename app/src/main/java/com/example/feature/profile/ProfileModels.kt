@@ -28,6 +28,7 @@ enum class CampusSheetType {
     EVENTS,
     MANUAL_TOKEN,
     WEBVIEW_AUTH,
+    LIVE_SYNC_BROWSER,
 }
 
 @Immutable
@@ -60,6 +61,12 @@ sealed interface ProfileUiIntent {
     data class OpenSheet(val sheet: CampusSheetType) : ProfileUiIntent
     data object DismissSheet : ProfileUiIntent
     data object RefreshCampus : ProfileUiIntent
+    data class OpenLiveBrowser(val returnToSheet: CampusSheetType = CampusSheetType.CANTEEN) : ProfileUiIntent
+    data class OnLiveBrowserCaptured(
+        val balanceRub: Int?,
+        val transactions: List<MoskvenokTxUi>,
+        val canteenMenu: List<MealItemUi>,
+    ) : ProfileUiIntent
     data class UpdateTokenDraft(val value: String) : ProfileUiIntent
     data object SaveManualToken : ProfileUiIntent
     data class OnWebViewTokenCaptured(val token: String, val rawCookies: String? = null) : ProfileUiIntent

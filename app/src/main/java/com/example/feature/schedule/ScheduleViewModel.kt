@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.time.DateUtil
 import com.example.data.local.AppPreferences
 import com.example.data.local.BellSlotEntity
+import com.example.data.local.CampusSnapshot
 import com.example.data.local.GradeEntity
 import com.example.data.local.HomeworkEntity
 import com.example.data.local.LessonEntity
@@ -20,8 +21,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -61,6 +65,20 @@ class ScheduleViewModel(
         }
     }
 
+    private val campusSnapshotFlow = repository.observeActiveProfile()
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { pid ->
+            if (pid.isNullOrBlank()) {
+                flowOf(CampusSnapshot() to false)
+            } else {
+                combine(
+                    repository.observeCampusSnapshot(pid),
+                    repository.observeBillingSynced(pid),
+                ) { snap, synced -> snap to synced }
+            }
+        }
+
     private val auxFlow = combine(
         expandedLessonIds,
         isSyncing,
@@ -76,12 +94,15 @@ class ScheduleViewModel(
         daySnapshotFlow,
         clockTicker,
         auxFlow,
-    ) { dateIso, snapshot, nowSeconds, aux ->
+        campusSnapshotFlow,
+    ) { dateIso, snapshot, nowSeconds, aux, (campus, billingSynced) ->
         buildUiState(
             selectedDateIso = dateIso,
             snapshot = snapshot,
             nowSeconds = nowSeconds,
             aux = aux,
+            campus = campus,
+            billingSynced = billingSynced,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -98,6 +119,16 @@ class ScheduleViewModel(
         viewModelScope.launch {
             repository.ensureSeededForColdStart(todayIso)
             triggerSync(todayIso, force = false)
+        }
+        viewModelScope.launch {
+            repository.observeActiveProfile()
+                .map { it?.id }
+                .distinctUntilChanged()
+                .collect { pid ->
+                    if (!pid.isNullOrBlank() && pid != ScheduleRepository.PLACEHOLDER_PROFILE_ID) {
+                        runCatching { repository.fetchCampusData(pid, todayIso) }
+                    }
+                }
         }
     }
 
@@ -181,6 +212,8 @@ class ScheduleViewModel(
         snapshot: DayScheduleSnapshot,
         nowSeconds: Int,
         aux: AuxUiBundle,
+        campus: CampusSnapshot,
+        billingSynced: Boolean,
     ): ScheduleUiState {
         val currentToday = DateUtil.todayIso()
         val isToday = selectedDateIso == currentToday
@@ -266,8 +299,22 @@ class ScheduleViewModel(
             )
         }
 
+        val activeDayLessons = snapshot.lessons.filter { it.status != "CANCELLED" }
+        val timeSpan = if (activeDayLessons.isNotEmpty()) {
+            val firstStart = activeDayLessons.minOf { it.startMinutes }
+            val lastEnd = activeDayLessons.maxOf { it.endMinutes }
+            "${DateUtil.formatMinutes(firstStart)}–${DateUtil.formatMinutes(lastEnd)}"
+        } else {
+            "—"
+        }
+        val hwDone = snapshot.homeworks.count { it.isCompletedLocal }
+        val hwTotal = snapshot.homeworks.size
+
         val profile = snapshot.profile
         val avgVal = profile?.averageGrade ?: 0f
+        val effectiveBalance = campus.balanceRub ?: profile?.moskvenokBalanceRub ?: 0
+        val hasBalance = campus.balanceRub != null || billingSynced || (profile?.moskvenokBalanceRub ?: 0) != 0
+        val menuDaysCount = campus.canteenMenu.map { it.dateIso }.filter { it.isNotBlank() }.distinct().size
         return ScheduleUiState(
             selectedDateIso = selectedDateIso,
             headerTitle = headerTitle,
@@ -278,9 +325,17 @@ class ScheduleViewModel(
             isSyncing = aux.isSyncing,
             offlineBannerMessage = aux.offlineMessage,
             lastSyncTimeFormatted = DateUtil.formatClockFromEpoch(snapshot.syncMeta?.lastSyncedEpochMs ?: 0L),
+            isTodaySelected = isToday,
+            campusBalanceRub = effectiveBalance,
+            campusBalanceLoaded = hasBalance,
+            campusMenuCount = campus.canteenMenu.size,
+            campusMenuDaysCount = menuDaysCount,
             weekDays = buildWeekChips(selectedDateIso),
             liveHero = liveHero,
             lessons = lessonsUi,
+            dayHomeworkDone = hwDone,
+            dayHomeworkTotal = hwTotal,
+            dayTimeSpanLabel = timeSpan,
             bellSlots = bellsUi,
             showBellSheet = aux.showBellSheet,
         )
@@ -294,6 +349,7 @@ class ScheduleViewModel(
             val endSec = live.endMinutes * 60
             val total = (endSec - startSec).coerceAtLeast(1)
             val progress = ((nowSeconds - startSec).toFloat() / total).coerceIn(0f, 1f)
+            val afterLive = activeLessons.firstOrNull { it.startMinutes >= live.endMinutes }
             return LiveLessonHeroUi(
                 lessonId = live.id,
                 badgeLabel = "ИДЁТ СЕЙЧАС",
@@ -306,11 +362,13 @@ class ScheduleViewModel(
                 countdownCaption = "до звонка",
                 progress = progress,
                 isLiveNow = true,
+                nextLessonHint = afterLive?.let { "Далее: ${it.shortSubject} • ${DateUtil.formatMinutes(it.startMinutes)}" },
             )
         }
 
         val upcoming = activeLessons.firstOrNull { nowSeconds < it.startMinutes * 60 } ?: return null
         val waitSec = upcoming.startMinutes * 60 - nowSeconds
+        val afterUpcoming = activeLessons.firstOrNull { it.startMinutes >= upcoming.endMinutes }
         return LiveLessonHeroUi(
             lessonId = upcoming.id,
             badgeLabel = "СЛЕДУЮЩИЙ",
@@ -323,6 +381,7 @@ class ScheduleViewModel(
             countdownCaption = "до начала",
             progress = 0f,
             isLiveNow = false,
+            nextLessonHint = afterUpcoming?.let { "Потом: ${it.shortSubject} • ${DateUtil.formatMinutes(it.startMinutes)}" },
         )
     }
 

@@ -12,6 +12,7 @@ import com.example.data.local.ProfileEntity
 import com.example.data.local.SchoolEventUi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -41,31 +42,59 @@ object MeshJsonParser {
         val accountProfileId: String?,
         val role: String, // "student" | "parent"
         val contingentGuidByStudentId: Map<String, String>,
+        val contractIdByStudentId: Map<String, String> = emptyMap(),
     )
 
     fun extractAccountContext(rawBody: String): AccountContext {
         val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
-            ?: return AccountContext(null, "student", emptyMap())
+            ?: return AccountContext(null, "student", emptyMap(), emptyMap())
         val profileObj = root.obj("profile")
         val accountId = profileObj?.str("id") ?: root.str("id")
         val rawRole = (profileObj?.str("type") ?: root.str("type") ?: "student").lowercase()
         val role = if (rawRole.contains("parent")) "parent" else "student"
 
         val guids = LinkedHashMap<String, String>()
-        root.arr("children")?.forEach { elem ->
-            val child = elem as? JsonObject ?: return@forEach
-            val sid = child.str("id") ?: child.str("student_id") ?: return@forEach
-            val guid = child.str("contingent_guid") ?: child.str("guid")
+        val contracts = LinkedHashMap<String, String>()
+
+        fun captureIds(sid: String?, obj: JsonObject) {
+            if (sid.isNullOrBlank()) return
+            val guid = obj.str("contingent_guid") ?: obj.str("guid") ?: obj.str("person_id")
             if (!guid.isNullOrBlank()) {
-                guids[sid] = guid
+                guids.putIfAbsent(sid, guid)
+            }
+            val contractId = obj.str("contract_id")
+                ?: obj.str("contractId")
+                ?: obj.str("ispp_account")
+                ?: obj.str("personal_account")
+                ?: obj.str("account_number")
+                ?: obj.str("contract_number")
+                ?: obj.arr("contracts")?.firstOrNull()?.let { elem ->
+                    (elem as? JsonObject)?.let { c ->
+                        c.str("contract_id") ?: c.str("id") ?: c.str("number") ?: c.str("contract_number")
+                    }
+                }
+                ?: obj.arr("ispp_accounts")?.firstOrNull()?.let { elem ->
+                    (elem as? JsonObject)?.let { c ->
+                        c.str("contract_id") ?: c.str("id") ?: c.str("number")
+                    }
+                }
+                ?: obj.obj("ispp")?.let { it.str("contract_id") ?: it.str("id") }
+                ?: obj.obj("meal_account")?.let { it.str("contract_id") ?: it.str("id") }
+                ?: obj.obj("moskvenok")?.let { it.str("contract_id") ?: it.str("id") }
+            if (!contractId.isNullOrBlank() && contractId != guid) {
+                contracts.putIfAbsent(sid, contractId)
             }
         }
-        val selfSid = profileObj?.str("id") ?: root.str("student_id")
-        val selfGuid = profileObj?.str("contingent_guid") ?: root.str("contingent_guid")
-        if (!selfSid.isNullOrBlank() && !selfGuid.isNullOrBlank()) {
-            guids.putIfAbsent(selfSid, selfGuid)
+
+        root.arr("children")?.forEach { elem ->
+            val child = elem as? JsonObject ?: return@forEach
+            val sid = child.str("id") ?: child.str("student_id") ?: child.str("contingent_guid")
+            captureIds(sid, child)
         }
-        return AccountContext(accountId, role, guids)
+        profileObj?.let { captureIds(it.str("id") ?: root.str("student_id"), it) }
+        captureIds(root.str("student_id") ?: accountId, root)
+
+        return AccountContext(accountId, role, guids, contracts)
     }
 
     fun extractAccountProfileId(rawBody: String): String? =
@@ -101,10 +130,7 @@ object MeshJsonParser {
                     ?: child.str("school_name")
                     ?: "school.mos.ru"
 
-                val rawBalance = child.moneyToRubles("balance")
-                    ?: child.moneyToRubles("balance_kopeck")
-                    ?: child.moneyToRubles("balance_kopecks")
-                    ?: 0
+                val rawBalance = parseBilling(child.toString(), assumeKopecks = true).balanceRub ?: 0
 
                 ProfileEntity(
                     id = id,
@@ -134,6 +160,8 @@ object MeshJsonParser {
             .ifBlank { "Аккаунт МЭШ" }
         val shortName = firstName.ifBlank { fullName.substringBefore(" ") }
 
+        val targetBalance = parseBilling(root.toString(), assumeKopecks = true, targetIds = setOf(id)).balanceRub ?: 0
+
         return listOf(
             ProfileEntity(
                 id = id,
@@ -143,7 +171,7 @@ object MeshJsonParser {
                 schoolName = target.obj("school")?.str("short_name") ?: "school.mos.ru",
                 role = if (role.contains("PARENT")) "PARENT" else "STUDENT",
                 isActive = true,
-                moskvenokBalanceRub = target.moneyToRubles("balance") ?: 0,
+                moskvenokBalanceRub = targetBalance,
                 averageGrade = target.double("average_mark")?.toFloat() ?: 0f,
             ),
         )
@@ -578,73 +606,169 @@ object MeshJsonParser {
     data class ParsedBilling(
         val balanceRub: Int?,
         val transactions: List<MoskvenokTxUi>,
+        val discoveredClientIds: List<String> = emptyList(),
+        val discoveredContractIds: List<String> = emptyList(),
+        val diagnosticNote: String? = null,
     )
 
-    fun parseBilling(rawBody: String, assumeKopecks: Boolean = true): ParsedBilling {
+    fun summarizeJsonStructure(rawBody: String): String {
+        val elem = runCatching { json.parseToJsonElement(rawBody) }.getOrNull()
+            ?: return "not-json(${rawBody.take(24).replace("\n", " ")})"
+        return when (elem) {
+            is JsonArray -> if (elem.isEmpty()) "[]" else "arr[${elem.size}]"
+            is JsonObject -> {
+                val keys = elem.keys.take(5).joinToString(",")
+                if (keys.isBlank()) "{}" else "{$keys}"
+            }
+            else -> elem.toString().take(24)
+        }
+    }
+
+    fun parseBilling(
+        rawBody: String,
+        assumeKopecks: Boolean = true,
+        targetIds: Set<String> = emptySet(),
+    ): ParsedBilling {
         val rootElem = runCatching { json.parseToJsonElement(rawBody) }.getOrNull()
             ?: return ParsedBilling(null, emptyList())
 
-        var balanceRub: Int? = null
+        var matchedBalance: Int? = null
+        var anyPositiveBalance: Int? = null
+        var anyNegativeBalance: Int? = null
+        var anyZeroBalance: Int? = null
         val txs = ArrayList<MoskvenokTxUi>()
+        val clientIds = LinkedHashSet<String>()
+        val contractIds = LinkedHashSet<String>()
 
-        if (rootElem is JsonObject) {
-            balanceRub = rootElem.extractBalanceRub(assumeKopecks)
-                ?: rootElem.obj("payload")?.extractBalanceRub(assumeKopecks)
-                ?: rootElem.obj("data")?.extractBalanceRub(assumeKopecks)
-                ?: rootElem.obj("account")?.extractBalanceRub(assumeKopecks)
-
-            val directTxs = rootElem.arr("transactions")
-                ?: rootElem.arr("operations")
-                ?: rootElem.arr("payload")
-                ?: rootElem.arr("items")
-            directTxs?.forEachIndexed { idx, elem ->
-                val obj = elem as? JsonObject ?: return@forEachIndexed
-                val nested = obj.arr("transactions") ?: obj.arr("operations")
-                val dayDate = extractIsoDate(obj.str("date"), obj.str("day"))
-                if (!nested.isNullOrEmpty()) {
-                    if (balanceRub == null) balanceRub = obj.extractBalanceRub(assumeKopecks)
-                    nested.forEachIndexed { tIdx, tElem ->
-                        val tObj = tElem as? JsonObject ?: return@forEachIndexed
-                        parseSingleTx(tObj, dayDate, "tx_${idx}_$tIdx", assumeKopecks)?.let(txs::add)
-                    }
-                } else if (obj.containsKey("sum") || obj.containsKey("amount") || obj.containsKey("sum_kopeck") || obj.containsKey("title")) {
-                    parseSingleTx(obj, dayDate, "tx_$idx", assumeKopecks)?.let(txs::add)
+        fun recordCandidateBalance(value: Int?, obj: JsonObject) {
+            if (value == null) return
+            val objIds = setOfNotNull(
+                obj.str("id"),
+                obj.str("student_id"),
+                obj.str("person_id"),
+                obj.str("contingent_guid"),
+                obj.str("client_id"),
+                obj.str("contract_id"),
+            )
+            if (targetIds.isNotEmpty() && objIds.any { it in targetIds }) {
+                if (matchedBalance == null || (matchedBalance == 0 && value != 0)) {
+                    matchedBalance = value
                 }
             }
-
-            rootElem.arr("days")?.forEachIndexed { dIdx, dElem ->
-                val dObj = dElem as? JsonObject ?: return@forEachIndexed
-                val dayDate = extractIsoDate(dObj.str("date"))
-                if (balanceRub == null) balanceRub = dObj.extractBalanceRub(assumeKopecks)
-                dObj.arr("transactions")?.forEachIndexed { tIdx, tElem ->
-                    val tObj = tElem as? JsonObject ?: return@forEachIndexed
-                    parseSingleTx(tObj, dayDate, "daytx_${dIdx}_$tIdx", assumeKopecks)?.let(txs::add)
-                }
-                dObj.arr("items")?.forEachIndexed { tIdx, tElem ->
-                    val tObj = tElem as? JsonObject ?: return@forEachIndexed
-                    parseSingleTx(tObj, dayDate, "dayitem_${dIdx}_$tIdx", assumeKopecks)?.let(txs::add)
-                }
-            }
-        } else if (rootElem is JsonArray) {
-            rootElem.forEachIndexed { idx, elem ->
-                val obj = elem as? JsonObject ?: return@forEachIndexed
-                if (balanceRub == null) balanceRub = obj.extractBalanceRub(assumeKopecks)
-                val nested = obj.arr("transactions") ?: obj.arr("operations")
-                val dayDate = extractIsoDate(obj.str("date"))
-                if (!nested.isNullOrEmpty()) {
-                    nested.forEachIndexed { tIdx, tElem ->
-                        val tObj = tElem as? JsonObject ?: return@forEachIndexed
-                        parseSingleTx(tObj, dayDate, "arrtx_${idx}_$tIdx", assumeKopecks)?.let(txs::add)
-                    }
-                } else {
-                    parseSingleTx(obj, dayDate, "arr_$idx", assumeKopecks)?.let(txs::add)
-                }
+            when {
+                value > 0 && anyPositiveBalance == null -> anyPositiveBalance = value
+                value < 0 && anyNegativeBalance == null -> anyNegativeBalance = value
+                value == 0 && anyZeroBalance == null -> anyZeroBalance = 0
             }
         }
 
+        fun collectIdsFromObj(obj: JsonObject) {
+            listOf("client_id", "clientId").forEach { key ->
+                obj.str(key)?.takeIf { it.isNotBlank() }?.let { clientIds += it }
+            }
+            obj.str("id")?.takeIf { it.isNotBlank() }?.let { idVal ->
+                if (obj.containsKey("balance") || obj.containsKey("balance_kopecks") ||
+                    obj.containsKey("accounts") || obj.containsKey("client_id") ||
+                    obj.containsKey("contract_id") || obj.containsKey("current_balance")
+                ) {
+                    clientIds += idVal
+                }
+            }
+            listOf(
+                "contract_id",
+                "contractId",
+                "ispp_account",
+                "personal_account",
+                "contract_number",
+                "account_number",
+                "ls_number",
+            ).forEach { key ->
+                obj.str(key)?.takeIf { it.isNotBlank() }?.let { contractIds += it }
+            }
+        }
+
+        val balanceContainerKeys = setOf(
+            "balance",
+            "wallet",
+            "account",
+            "meal_account",
+            "ispp",
+            "moskvenok",
+            "client",
+        )
+        val transactionContainerKeys = setOf("transactions", "operations", "payments", "purchases")
+
+        fun scanElement(elem: JsonElement, parentKey: String? = null, inTxList: Boolean = false, depth: Int = 0) {
+            if (depth > 6) return
+            when (elem) {
+                is JsonArray -> {
+                    elem.forEachIndexed { idx, child ->
+                        if (inTxList && child is JsonObject) {
+                            val dayDate = extractIsoDate(child.str("date"), child.str("created_at"), child.str("datetime"))
+                            val nested = child.arr("transactions") ?: child.arr("operations")
+                            if (!nested.isNullOrEmpty()) {
+                                recordCandidateBalance(child.extractBalanceRub(assumeKopecks, allowGenericValue = false), child)
+                                nested.forEachIndexed { tIdx, tElem ->
+                                    val tObj = tElem as? JsonObject ?: return@forEachIndexed
+                                    parseSingleTx(tObj, dayDate, "tx_${depth}_${idx}_$tIdx", assumeKopecks)?.let(txs::add)
+                                }
+                            } else {
+                                parseSingleTx(child, dayDate, "tx_${depth}_$idx", assumeKopecks)?.let(txs::add)
+                            }
+                        } else {
+                            scanElement(child, parentKey = parentKey, inTxList = inTxList, depth = depth + 1)
+                        }
+                    }
+                }
+                is JsonObject -> {
+                    collectIdsFromObj(elem)
+                    val isBalanceContainer = parentKey != null && parentKey.lowercase() in balanceContainerKeys
+                    if (!inTxList || isBalanceContainer) {
+                        recordCandidateBalance(
+                            elem.extractBalanceRub(assumeKopecks, allowGenericValue = isBalanceContainer),
+                            elem,
+                        )
+                    } else {
+                        // Even inside a day/transaction summary block, explicit `*balance*` keys represent day balance
+                        recordCandidateBalance(
+                            elem.extractBalanceRub(assumeKopecks, allowGenericValue = false),
+                            elem,
+                        )
+                    }
+
+                    // Also check if top-level list items inside `payload` / `items` / `days` represent transactions directly
+                    if (!inTxList && (parentKey == null || parentKey == "payload" || parentKey == "items" || parentKey == "days")) {
+                        val hasTxMarker = elem.containsKey("sum") || elem.containsKey("amount") ||
+                            elem.containsKey("sum_kopeck") || elem.containsKey("purpose")
+                        val looksLikeAccount = elem.containsKey("balance") || elem.containsKey("balance_kopecks") ||
+                            elem.containsKey("current_balance") || elem.containsKey("accounts")
+                        if (hasTxMarker && !looksLikeAccount && (elem.containsKey("title") || elem.containsKey("name") || elem.containsKey("description") || elem.containsKey("purpose"))) {
+                            val dayDate = extractIsoDate(elem.str("date"), elem.str("day"))
+                            parseSingleTx(elem, dayDate, "item_${depth}_${elem.hashCode()}", assumeKopecks)?.let(txs::add)
+                        }
+                    }
+
+                    elem.forEach { (k, v) ->
+                        val lower = k.lowercase()
+                        val nextInTx = inTxList || lower in transactionContainerKeys
+                        if (v is JsonObject || v is JsonArray) {
+                            scanElement(v, parentKey = lower, inTxList = nextInTx, depth = depth + 1)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        scanElement(rootElem)
+
+        val resolvedBalance = matchedBalance ?: anyPositiveBalance ?: anyNegativeBalance ?: anyZeroBalance
+
         return ParsedBilling(
-            balanceRub = balanceRub,
+            balanceRub = resolvedBalance,
             transactions = txs.distinctBy { it.id },
+            discoveredClientIds = clientIds.toList(),
+            discoveredContractIds = contractIds.toList(),
         )
     }
 
@@ -691,69 +815,202 @@ object MeshJsonParser {
         )
     }
 
-    fun parseMeals(rawBody: String): List<MealItemUi> {
+    fun parseMeals(rawBody: String, fallbackDateIso: String = ""): List<MealItemUi> {
         val rootElem = runCatching { json.parseToJsonElement(rawBody) }.getOrNull() ?: return emptyList()
         val results = ArrayList<MealItemUi>()
 
-        fun extractFromArray(arr: JsonArray, defaultCategory: String) {
-            arr.forEachIndexed { idx, elem ->
-                val obj = elem as? JsonObject ?: return@forEachIndexed
-                val category = obj.str("category")
-                    ?: obj.str("meal_type")
-                    ?: obj.str("name")?.takeIf { obj.arr("items") != null || obj.arr("dishes") != null || obj.arr("meals") != null }
-                    ?: defaultCategory
+        val dayContainerKeys = listOf("days", "schedule", "calendar")
+        val itemArrayKeys = listOf("items", "dishes", "meals", "products", "complexes", "menu", "categories", "groups", "sections")
+        val namedMealCategories = listOf(
+            "breakfast" to "Завтрак",
+            "second_breakfast" to "Второй завтрак",
+            "lunch" to "Обед",
+            "dinner" to "Полдник",
+            "supper" to "Ужин",
+            "buffet" to "Буфет",
+        )
 
-                val nestedDishes = obj.arr("items") ?: obj.arr("dishes") ?: obj.arr("meals")
-                if (!nestedDishes.isNullOrEmpty()) {
-                    extractFromArray(nestedDishes, category)
-                    return@forEachIndexed
+        fun resolveDateIso(obj: JsonObject, inheritedDate: String): String {
+            return extractIsoDate(
+                obj.str("date"),
+                obj.str("day"),
+                obj.str("menu_date"),
+                obj.str("meal_date"),
+                obj.str("date_from"),
+                obj.str("start_at"),
+                inheritedDate.takeIf { it.isNotBlank() },
+            ) ?: fallbackDateIso
+        }
+
+        fun scanMealElement(
+            elem: JsonElement,
+            defaultCategory: String,
+            currentDateIso: String,
+            depth: Int = 0,
+        ) {
+            if (depth > 6) return
+            when (elem) {
+                is JsonArray -> {
+                    elem.forEach { child ->
+                        scanMealElement(child, defaultCategory, currentDateIso, depth + 1)
+                    }
                 }
+                is JsonObject -> {
+                    val objDateIso = resolveDateIso(elem, currentDateIso)
 
-                val title = obj.str("title")
-                    ?: obj.str("name")
-                    ?: obj.str("dish_name")
-                    ?: obj.str("description")
-                    ?: return@forEachIndexed
-                val price = obj.moneyToRubles("price", assumeKopecks = false)
-                    ?: obj.moneyToRubles("price_kopeck", forceKopecks = true)
-                    ?: obj.moneyToRubles("cost", assumeKopecks = false)
-                    ?: 0
-                val kcal = obj.int("calories")
-                    ?: obj.int("kcal")
-                    ?: obj.int("energy_value")
-                    ?: obj.double("calories")?.roundToInt()
-                    ?: 0
+                    // Check if this object itself is a container wrapping days or nested category arrays
+                    var handledAsContainer = false
 
-                results += MealItemUi(
-                    id = obj.str("id") ?: "meal_${defaultCategory}_$idx",
-                    category = category,
-                    title = title.trim(),
-                    caloriesKcal = kcal,
-                    priceRub = price,
-                )
+                    dayContainerKeys.forEach { dKey ->
+                        val dArr = elem.arr(dKey)
+                        if (!dArr.isNullOrEmpty()) {
+                            handledAsContainer = true
+                            scanMealElement(dArr, defaultCategory, objDateIso, depth + 1)
+                        }
+                    }
+
+                    namedMealCategories.forEach { (key, label) ->
+                        val child = elem[key]
+                        if ((child is JsonArray && child.isNotEmpty()) ||
+                            (child is JsonObject && child.isNotEmpty())
+                        ) {
+                            handledAsContainer = true
+                            scanMealElement(child, label, objDateIso, depth + 1)
+                        }
+                    }
+
+                    val nextCat = elem.str("category")
+                        ?: elem.str("meal_type")
+                        ?: elem.str("meal_name")
+                        ?: elem.str("group_name")
+                        ?: elem.str("type_name")
+                        ?: elem.str("name")?.takeIf {
+                            itemArrayKeys.any { k -> elem.arr(k) != null } ||
+                                namedMealCategories.any { (k, _) -> elem.arr(k) != null }
+                        }
+                        ?: elem.str("title")?.takeIf {
+                            itemArrayKeys.any { k -> elem.arr(k) != null }
+                        }
+                        ?: defaultCategory
+
+                    itemArrayKeys.forEach { key ->
+                        val arr = elem.arr(key)
+                        if (!arr.isNullOrEmpty()) {
+                            handledAsContainer = true
+                            scanMealElement(arr, nextCat, objDateIso, depth + 1)
+                        }
+                    }
+
+                    // Wrapper objects like payload / data / response
+                    if (!handledAsContainer) {
+                        listOf("payload", "data", "response").forEach { wrapKey ->
+                            val wrapped = elem[wrapKey]
+                            if (wrapped is JsonObject || wrapped is JsonArray) {
+                                handledAsContainer = true
+                                scanMealElement(wrapped, nextCat, objDateIso, depth + 1)
+                            }
+                        }
+                    }
+
+                    if (handledAsContainer) return
+
+                    // Otherwise parse this object as a concrete dish / complex entry
+                    val nestedDish = elem.obj("dish") ?: elem.obj("product")
+                    val target = nestedDish ?: elem
+
+                    val title = target.str("title")
+                        ?: target.str("name")
+                        ?: target.str("dish_name")
+                        ?: target.str("full_name")
+                        ?: target.str("short_name")
+                        ?: target.str("product_name")
+                        ?: elem.str("title")
+                        ?: elem.str("name")
+                        ?: target.str("description")
+                        ?: return
+
+                    // Skip pure wrapper noise objects whose title equals a date or placeholder
+                    if (isIsoDate(title.take(10)) && target.str("price") == null && target.str("calories") == null) {
+                        return
+                    }
+
+                    val priceRub = elem.moneyToRubles("price", assumeKopecks = false)
+                        ?: elem.moneyToRubles("price_rub", assumeKopecks = false)
+                        ?: elem.moneyToRubles("price_kopeck", forceKopecks = true)
+                        ?: elem.moneyToRubles("price_kopecks", forceKopecks = true)
+                        ?: elem.moneyToRubles("cost", assumeKopecks = false)
+                        ?: target.moneyToRubles("price", assumeKopecks = false)
+                        ?: target.moneyToRubles("price_kopeck", forceKopecks = true)
+                        ?: target.moneyToRubles("cost", assumeKopecks = false)
+                        ?: 0
+
+                    val rawKcal = target.int("calories")
+                        ?: target.int("kcal")
+                        ?: target.int("energy_value")
+                        ?: target.int("calorific")
+                        ?: target.double("calories")?.roundToInt()
+                        ?: elem.int("calories")
+                        ?: elem.int("kcal")
+                        ?: target.str("calories")?.filter(Char::isDigit)?.toIntOrNull()
+                        ?: target.str("energy")?.filter(Char::isDigit)?.toIntOrNull()
+                        ?: 0
+
+                    val rawWeight = (target.str("weight")
+                        ?: target.str("portion")
+                        ?: elem.str("weight")
+                        ?: target.int("weight_grams")?.toString()
+                        ?: "")
+                        .trim()
+                    val weight = when {
+                        rawWeight.isBlank() -> ""
+                        rawWeight.all(Char::isDigit) -> "$rawWeight г"
+                        else -> rawWeight
+                    }
+
+                    val effectiveDateIso = objDateIso.ifBlank { fallbackDateIso }
+                    val effectiveDateLabel = if (effectiveDateIso.isNotBlank()) {
+                        formatDateLabel(effectiveDateIso)
+                    } else {
+                        "Меню"
+                    }
+
+                    val cleanCat = (elem.str("category")
+                        ?: elem.str("meal_type")
+                        ?: elem.str("meal_name")
+                        ?: elem.str("group_name")
+                        ?: target.str("category")
+                        ?: defaultCategory)
+                        .trim()
+                        .ifBlank { "Меню" }
+
+                    val baseId = elem.str("id")
+                        ?: target.str("id")
+                        ?: "${cleanCat.hashCode()}_${title.hashCode()}"
+
+                    results += MealItemUi(
+                        id = if (effectiveDateIso.isNotBlank()) "${effectiveDateIso}_$baseId" else baseId,
+                        category = cleanCat,
+                        title = title.trim(),
+                        caloriesKcal = rawKcal.coerceAtLeast(0),
+                        priceRub = priceRub.coerceAtLeast(0),
+                        dateIso = effectiveDateIso,
+                        dateLabel = effectiveDateLabel,
+                        weightLabel = weight,
+                    )
+                }
+                else -> Unit
             }
         }
 
-        when (rootElem) {
-            is JsonObject -> {
-                val mainArr = rootElem.arr("payload")
-                    ?: rootElem.arr("items")
-                    ?: rootElem.arr("meals")
-                    ?: rootElem.arr("menu")
-                    ?: rootElem.arr("categories")
-                if (!mainArr.isNullOrEmpty()) {
-                    extractFromArray(mainArr, "Меню")
-                }
-                rootElem.arr("days")?.forEach { dElem ->
-                    val dObj = dElem as? JsonObject ?: return@forEach
-                    val arr = dObj.arr("meals") ?: dObj.arr("items") ?: dObj.arr("categories")
-                    if (!arr.isNullOrEmpty()) extractFromArray(arr, "Меню дня")
-                }
-            }
-            is JsonArray -> extractFromArray(rootElem, "Меню")
-            else -> Unit
+        val rootFallbackDate = (rootElem as? JsonObject)?.let {
+            resolveDateIso(it, fallbackDateIso)
+        } ?: fallbackDateIso
+
+        scanMealElement(rootElem, defaultCategory = "Меню", currentDateIso = rootFallbackDate)
+
+        return results.distinctBy {
+            "${it.dateIso}|${it.category}|${it.title}|${it.priceRub}"
         }
-        return results.distinctBy { it.id }
     }
 
     fun parseNotifications(rawBody: String): List<SchoolEventUi> {
@@ -816,12 +1073,58 @@ object MeshJsonParser {
         }
     }
 
-    private fun JsonObject.extractBalanceRub(assumeKopecks: Boolean): Int? {
-        return moneyToRubles("balance_kopecks", forceKopecks = true)
-            ?: moneyToRubles("balance_kopeck", forceKopecks = true)
-            ?: moneyToRubles("balance", assumeKopecks = assumeKopecks)
-            ?: moneyToRubles("amount", assumeKopecks = assumeKopecks)
-            ?: moneyToRubles("total_balance", assumeKopecks = assumeKopecks)
+    private fun JsonObject.extractBalanceRub(
+        assumeKopecks: Boolean,
+        allowGenericValue: Boolean = false,
+    ): Int? {
+        moneyToRubles("balance_kopecks", forceKopecks = true)?.let { return it }
+        moneyToRubles("balance_kopeck", forceKopecks = true)?.let { return it }
+        moneyToRubles("balanceKopecks", forceKopecks = true)?.let { return it }
+        moneyToRubles("balance_kop", forceKopecks = true)?.let { return it }
+        moneyToRubles("rest_kopecks", forceKopecks = true)?.let { return it }
+        moneyToRubles("saldo_kopecks", forceKopecks = true)?.let { return it }
+        moneyToRubles("kopecks", forceKopecks = true)?.let { return it }
+
+        moneyToRubles("balance_rub", assumeKopecks = false)?.let { return it }
+        moneyToRubles("balanceRub", assumeKopecks = false)?.let { return it }
+        moneyToRubles("balance_rubles", assumeKopecks = false)?.let { return it }
+        moneyToRubles("sum_rub", assumeKopecks = false)?.let { return it }
+        moneyToRubles("rest_rub", assumeKopecks = false)?.let { return it }
+        moneyToRubles("available_rub", assumeKopecks = false)?.let { return it }
+        moneyToRubles("rubles", assumeKopecks = false)?.let { return it }
+        moneyToRubles("rub", assumeKopecks = false)?.let { return it }
+
+        val nestedBalance = obj("balance")?.extractBalanceRub(assumeKopecks, allowGenericValue = true)
+        if (nestedBalance != null) return nestedBalance
+
+        moneyToRubles("balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("current_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("account_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("total_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("available_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("ispp_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("meal_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("food_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("hot_meals_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("buffet_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("card_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("personal_account_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("moskvenok_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("money_balance", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("saldo", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("rest", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("funds", assumeKopecks = assumeKopecks)?.let { return it }
+        moneyToRubles("money", assumeKopecks = assumeKopecks)?.let { return it }
+
+        if (allowGenericValue) {
+            return moneyToRubles("current", assumeKopecks = assumeKopecks)
+                ?: moneyToRubles("available", assumeKopecks = assumeKopecks)
+                ?: moneyToRubles("total", assumeKopecks = assumeKopecks)
+                ?: moneyToRubles("sum", assumeKopecks = assumeKopecks)
+                ?: moneyToRubles("amount", assumeKopecks = assumeKopecks)
+                ?: moneyToRubles("value", assumeKopecks = assumeKopecks)
+        }
+        return null
     }
 
     private fun JsonObject.moneyToRubles(

@@ -3,6 +3,7 @@ package com.example.feature.grades
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,9 +55,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.feature.grades.components.GradesTrendChartCard
 import com.example.feature.grades.components.SubjectDetailBottomSheet
 import com.example.feature.grades.components.gradeColors
+import com.example.feature.pass.MoskvenokQrTopButton
+import com.example.ui.components.KlawdEAmbientBackdrop
+import com.example.ui.components.LocalArtworkBackdrop
+import com.example.ui.components.SwissSectionHeader
 import com.example.ui.theme.LocalGradeColors
 import com.example.ui.theme.TabularGradeBadgeStyle
 import com.example.ui.theme.TabularTimerStyle
@@ -65,14 +72,16 @@ import java.util.Locale
 @Composable
 fun GradesScreen(
     viewModel: GradesViewModel,
+    onOpenQrPass: () -> Unit = {},
+    onLongClickQrPass: () -> Unit = onOpenQrPass,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    KlawdEAmbientBackdrop(
+        accentTop = Color(0xFF3962FF),
+        accentBottom = Color(0xFF2EE5A8),
+        modifier = modifier,
     ) {
         LazyColumn(
             modifier = Modifier
@@ -82,20 +91,28 @@ fun GradesScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
         ) {
             item(key = "grades_header", contentType = "header") {
-                Column(
+                Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = "Оценки",
-                        style = MaterialTheme.typography.displayMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Нажмите на предмет, чтобы открыть калькулятор",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Оценки",
+                            style = MaterialTheme.typography.displayMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "Нажмите на предмет, чтобы открыть калькулятор",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    MoskvenokQrTopButton(
+                        onClick = onOpenQrPass,
+                        onLongClick = onLongClickQrPass,
                     )
                 }
             }
@@ -125,6 +142,11 @@ fun GradesScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(bg)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(18.dp),
+                                )
                                 .clickable { viewModel.onIntent(GradesUiIntent.SelectPeriod(period)) }
                                 .padding(horizontal = 16.dp, vertical = 11.dp)
                                 .testTag("period_pill_${period.id}"),
@@ -132,7 +154,9 @@ fun GradesScreen(
                         ) {
                             Text(
                                 text = period.label,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
                                 color = fg,
                             )
                         }
@@ -175,13 +199,13 @@ fun GradesScreen(
                 }
             } else {
                 item(key = "subjects_header", contentType = "section_title") {
-                    Text(
-                        text = "Предметы • ${state.subjects.size}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    SwissSectionHeader(
+                        kicker = "Рейтинг",
+                        title = "Предметы",
+                        trailing = "${state.subjects.size} предм.",
                         modifier = Modifier
-                            .padding(horizontal = 20.dp)
-                            .padding(bottom = 10.dp),
+                            .padding(horizontal = 18.dp)
+                            .padding(bottom = 12.dp),
                     )
                 }
 
@@ -231,18 +255,42 @@ private fun GradesSummaryHeroCard(
     val semantic = LocalGradeColors.current
     val dist = state.distribution
 
+    val heroShape = RoundedCornerShape(32.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(30.dp))
-            .background(
-                brush = Brush.linearGradient(
-                    colors = listOf(colors.primaryContainer, colors.surfaceContainerHigh),
+            .clip(heroShape)
+            .background(Color(0xFF06080E))
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.24f),
+                        Color(0xFF3B66FF).copy(alpha = 0.28f),
+                        Color.White.copy(alpha = 0.05f),
+                    ),
                 ),
-            )
-            .padding(20.dp),
+                shape = heroShape,
+            ),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        LocalArtworkBackdrop(
+            resId = R.drawable.img_grades_cobalt_wave_1798625733516,
+            modifier = Modifier.matchParentSize(),
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFF05070D).copy(alpha = 0.65f), Color(0xFF05070D).copy(alpha = 0.14f)),
+                    ),
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(22.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -251,25 +299,25 @@ private fun GradesSummaryHeroCard(
                 Column {
                     Text(
                         text = "Взвешенный балл",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.onPrimaryContainer.copy(alpha = 0.8f),
+                        style = TabularTimerStyle.copy(fontSize = 11.sp, letterSpacing = 0.8.sp),
+                        color = Color(0xFF9FB2FF),
                     )
                     Text(
                         text = state.overallWeightedFormatted,
-                        style = MaterialTheme.typography.displayLarge,
-                        color = colors.onSurface,
+                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 42.sp),
+                        color = Color.White,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = "Средний: ${state.overallArithmeticFormatted}",
                         style = TabularTimerStyle.copy(fontSize = 12.5.sp),
-                        color = colors.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.84f),
                     )
                     Text(
                         text = "Всего оценок: ${dist.total}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.65f),
                     )
                 }
             }
@@ -380,10 +428,11 @@ private fun SubjectSummaryCard(
 
     Surface(
         shape = shape,
-        color = colors.surfaceContainer,
+        color = colors.surfaceContainer.copy(alpha = 0.90f),
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
+            .border(1.dp, Color.White.copy(alpha = 0.06f), shape)
             .clickable {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -418,6 +467,7 @@ private fun SubjectSummaryCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(finalBg)
+                        .border(1.dp, finalFg.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -427,6 +477,13 @@ private fun SubjectSummaryCard(
                         color = finalFg,
                     )
                 }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp),
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -462,6 +519,25 @@ private fun SubjectSummaryCard(
                         )
                     }
                 }
+            }
+
+            // Mastery progress bar toward 5.0
+            Spacer(modifier = Modifier.height(10.dp))
+            val masteryFraction = ((subject.weightedAverage - 2.0f) / 3.0f).coerceIn(0.05f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.08f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(masteryFraction)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(finalFg.copy(alpha = 0.82f)),
+                )
             }
 
             // Hint line when close to next mark
