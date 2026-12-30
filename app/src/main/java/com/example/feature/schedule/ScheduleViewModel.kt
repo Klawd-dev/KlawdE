@@ -118,7 +118,7 @@ class ScheduleViewModel(
                 val nextDate = DateUtil.addDays(selectedDateIso.value, intent.deltaWeeks * 7)
                 selectedDateIso.value = nextDate
                 expandedLessonIds.value = emptySet()
-                triggerSync(nextDate, force = false)
+                triggerSync(nextDate, force = false, fullWeek = true)
             }
             is ScheduleUiIntent.ToggleLessonExpanded -> {
                 expandedLessonIds.update { current ->
@@ -137,7 +137,7 @@ class ScheduleViewModel(
                 }
             }
             ScheduleUiIntent.Refresh -> {
-                triggerSync(selectedDateIso.value, force = true)
+                triggerSync(selectedDateIso.value, force = true, fullWeek = true)
             }
             is ScheduleUiIntent.SetBellSheetVisible -> {
                 showBellSheet.value = intent.visible
@@ -145,17 +145,22 @@ class ScheduleViewModel(
         }
     }
 
-    private fun triggerSync(dateIso: String, force: Boolean) {
+    private fun triggerSync(dateIso: String, force: Boolean, fullWeek: Boolean = false) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             isSyncing.value = true
             try {
                 val pid = repository.getActiveProfileIdOrDefault()
-                when (val outcome = repository.refreshDay(pid, dateIso, force = force)) {
+                val outcome = if (fullWeek) {
+                    repository.refreshWeek(pid, dateIso, force = force)
+                } else {
+                    repository.refreshDay(pid, dateIso, force = force)
+                }
+                when (outcome) {
                     is SyncOutcome.Updated -> {
                         offlineMessage.value = null
                         if (force) {
-                            _effects.send(ScheduleEffect.ShowMessage("Расписание обновлено"))
+                            _effects.send(ScheduleEffect.ShowMessage("Расписание недели обновлено"))
                         }
                     }
                     is SyncOutcome.OfflineFallback -> {

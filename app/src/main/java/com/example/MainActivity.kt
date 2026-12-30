@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                             .background(MaterialTheme.colorScheme.background),
                     )
                 } else {
-                    val isAuthenticated = effectivePrefs.hasAuthToken || effectivePrefs.demoMode
+                    val isAuthenticated = effectivePrefs.hasAuthToken
                     Crossfade(
                         targetState = isAuthenticated,
                         label = "authGateTransition",
@@ -86,12 +86,6 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         appContainer.preferences.saveEncryptedToken(token, cookies)
                                         appContainer.scheduleRepository.prepareRealAccountSession()
-                                    }
-                                },
-                                onEnterDemoMode = {
-                                    scope.launch {
-                                        appContainer.preferences.setDemoMode(true)
-                                        appContainer.scheduleRepository.seedDemoData()
                                     }
                                 },
                             )

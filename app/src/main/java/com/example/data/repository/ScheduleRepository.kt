@@ -48,7 +48,7 @@ class ScheduleRepository(
 
     suspend fun switchProfile(profileId: String, anchorDateIso: String = DateUtil.todayIso()) {
         dao.switchActiveProfile(profileId)
-        refreshDay(profileId, anchorDateIso, force = true)
+        refreshWeek(profileId, anchorDateIso, force = true)
     }
 
     suspend fun getLocalHomeworkOverrides(profileId: String) = dao.getLocalHomeworkOverrides(profileId)
@@ -77,21 +77,43 @@ class ScheduleRepository(
     suspend fun ensureSeededForColdStart(anchorDateIso: String = DateUtil.todayIso()) {
         val currentPrefs = prefs.preferences.first()
         dao.upsertBellSlots(BellScheduleDefaults.standardSlots())
-        // Clean up any legacy unscoped lessons that could cause identical days
         dao.purgeUnscopedLegacyLessons()
-        if (currentPrefs.hasAuthToken) {
-            val active = dao.getActiveProfileOnce()
-            if (active == null || active.id == PLACEHOLDER_PROFILE_ID || active.id.startsWith("student_")) {
-                syncRealAccountBootstrap(anchorDateIso)
-            } else {
-                recalculateAndSaveAverage(active.id)
-            }
+
+        if (!currentPrefs.hasAuthToken) return
+
+        val active = dao.getActiveProfileOnce()
+        if (active == null || active.id == PLACEHOLDER_PROFILE_ID || active.id.startsWith("student_")) {
+            syncRealAccountBootstrap(anchorDateIso)
+            return
+        }
+
+        // One-time auto-refresh after upgrading schedule parser to v3 (fixes old cached duplicate days)
+        val migrationMarker = dao.getSyncMetaOnce(SCHEDULE_SCHEMA_KEY)
+        if (migrationMarker == null) {
+            dao.clearLessons()
+            dao.upsertSyncMeta(
+                SyncMetaEntity(
+                    key = SCHEDULE_SCHEMA_KEY,
+                    lastSyncedEpochMs = System.currentTimeMillis(),
+                    source = "SCHEMA_V3",
+                ),
+            )
+            refreshWeek(active.id, anchorDateIso, force = true)
+        } else {
+            recalculateAndSaveAverage(active.id)
         }
     }
 
     suspend fun prepareRealAccountSession() {
         dao.clearAllLocalData()
         dao.upsertBellSlots(BellScheduleDefaults.standardSlots())
+        dao.upsertSyncMeta(
+            SyncMetaEntity(
+                key = SCHEDULE_SCHEMA_KEY,
+                lastSyncedEpochMs = System.currentTimeMillis(),
+                source = "SCHEMA_V3",
+            ),
+        )
         dao.upsertProfiles(
             listOf(
                 ProfileEntity(
@@ -111,7 +133,8 @@ class ScheduleRepository(
     }
 
     /**
-     * Loads real profile(s), current week schedule, homeworks, grades, and Moskvenok balance from school.mos.ru.
+     * Loads real profile(s), current week schedule (via eventcalendar or singular `date=` per day),
+     * homeworks, grades, and Moskvenok balance from school.mos.ru.
      */
     suspend fun syncRealAccountBootstrap(anchorDateIso: String = DateUtil.todayIso()): SyncOutcome {
         return bootstrapMutex.withLock {
@@ -124,54 +147,9 @@ class ScheduleRepository(
                         dao.upsertProfiles(realProfiles)
                         val activeId = realProfiles.firstOrNull { it.isActive }?.id ?: realProfiles.first().id
 
-                        val weekDates = DateUtil.weekDatesAround(anchorDateIso)
-                        val fromIso = weekDates.first()
-                        val toIso = weekDates.last()
-                        val now = System.currentTimeMillis()
+                        val outcome = refreshWeek(activeId, anchorDateIso, force = true)
 
-                        // Fetch grades for the past 90 days so Grades Analytics is immediately populated
-                        val gradesFromIso = DateUtil.addDays(anchorDateIso, -90)
-                        val hwResult = remote.fetchHomeworks(activeId, fromIso, toIso)
-                        val gradesResult = remote.fetchGrades(activeId, gradesFromIso, toIso)
-
-                        val hwList = (hwResult as? RemoteResult.Success)?.data.orEmpty()
-                        val gradesList = (gradesResult as? RemoteResult.Success)?.data.orEmpty()
-                        val hwByDate = hwList.groupBy { it.lessonDateIso }
-                        val gradesByDate = gradesList.groupBy { it.dateIso }
-
-                        if (gradesList.isNotEmpty()) {
-                            dao.upsertGrades(gradesList)
-                        }
-
-                        var anyScheduleSuccess = false
-                        var lastFailure: String? = null
-                        weekDates.forEach { dayIso ->
-                            when (val schedRes = remote.fetchDaySchedule(activeId, dayIso)) {
-                                is RemoteResult.Success -> {
-                                    anyScheduleSuccess = true
-                                    val mergedHw = (schedRes.data.inlineHomeworks + hwByDate[dayIso].orEmpty())
-                                        .distinctBy { it.id }
-                                    val mergedGrades = (schedRes.data.inlineGrades + gradesByDate[dayIso].orEmpty())
-                                        .distinctBy { it.id }
-                                    dao.applyDayDiff(
-                                        profileId = activeId,
-                                        dateIso = dayIso,
-                                        incomingLessons = schedRes.data.lessons,
-                                        incomingHomeworks = mergedHw,
-                                        incomingGrades = mergedGrades,
-                                        syncedAtEpochMs = now,
-                                        source = "REMOTE",
-                                    )
-                                }
-                                is RemoteResult.Failure -> lastFailure = schedRes.message
-                                RemoteResult.Unauthorized -> lastFailure = "Сессия истекла — войдите снова"
-                                RemoteResult.NotConfigured -> lastFailure = "API не настроен"
-                            }
-                        }
-
-                        recalculateAndSaveAverage(activeId)
-
-                        // Also fetch Moskvenok balance & update profile immediately
+                        // Fetch Moskvenok balance immediately
                         val billing = remote.fetchBilling(
                             profileId = activeId,
                             fromIso = DateUtil.addDays(anchorDateIso, -30),
@@ -181,11 +159,7 @@ class ScheduleRepository(
                             dao.updateProfileBalance(activeId, billing.data.balanceRub)
                         }
 
-                        if (anyScheduleSuccess || hwList.isNotEmpty() || gradesList.isNotEmpty()) {
-                            SyncOutcome.Updated("REMOTE")
-                        } else {
-                            SyncOutcome.OfflineFallback(lastFailure ?: "Данные за неделю пока не получены")
-                        }
+                        outcome
                     }
                     RemoteResult.Unauthorized -> SyncOutcome.OfflineFallback("Сессия МЭШ недействительна (401/403) — войдите заново")
                     RemoteResult.NotConfigured -> SyncOutcome.OfflineFallback("Маршруты МЭШ не заданы")
@@ -198,8 +172,93 @@ class ScheduleRepository(
     }
 
     /**
-     * Loads real Moskvenok balance & transactions, canteen menu, visits, and notifications.
+     * Refreshes an entire 7-day week around [anchorDateIso], preferring a single eventcalendar week query
+     * and falling back cleanly to per-day singular `date=YYYY-MM-DD` requests with strict date validation.
      */
+    suspend fun refreshWeek(
+        profileId: String,
+        anchorDateIso: String,
+        force: Boolean = true,
+    ): SyncOutcome {
+        val active = dao.getActiveProfileOnce()
+        if (active == null || active.id == PLACEHOLDER_PROFILE_ID || active.id.startsWith("student_")) {
+            return syncRealAccountBootstrap(anchorDateIso)
+        }
+        val realId = active.id
+        val weekDates = DateUtil.weekDatesAround(anchorDateIso)
+        val fromIso = weekDates.first()
+        val toIso = weekDates.last()
+        val now = System.currentTimeMillis()
+
+        return try {
+            val gradesFromIso = DateUtil.addDays(anchorDateIso, -90)
+            val hwResult = remote.fetchHomeworks(realId, fromIso, toIso)
+            val gradesResult = remote.fetchGrades(realId, gradesFromIso, toIso)
+
+            val hwList = (hwResult as? RemoteResult.Success)?.data.orEmpty()
+            val gradesList = (gradesResult as? RemoteResult.Success)?.data.orEmpty()
+            val hwByDate = hwList.groupBy { it.lessonDateIso }
+            val gradesByDate = gradesList.groupBy { it.dateIso }
+
+            if (gradesList.isNotEmpty()) {
+                dao.upsertGrades(gradesList)
+            }
+
+            // Try fast single-request week timetable via eventcalendar/v1/api/events
+            val eventCalWeek = remote.fetchWeekScheduleViaEventCalendar(realId, weekDates)
+
+            var anyScheduleSuccess = false
+            var lastFailure: String? = null
+
+            weekDates.forEach { dayIso ->
+                val daySchedRes = if (eventCalWeek.isNotEmpty()) {
+                    RemoteResult.Success(
+                        eventCalWeek[dayIso] ?: com.example.data.remote.MeshJsonParser.ParsedDaySchedule(
+                            emptyList(),
+                            emptyList(),
+                            emptyList(),
+                            dayIso,
+                        ),
+                    )
+                } else {
+                    remote.fetchDaySchedule(realId, dayIso)
+                }
+
+                when (daySchedRes) {
+                    is RemoteResult.Success -> {
+                        anyScheduleSuccess = true
+                        val mergedHw = (daySchedRes.data.inlineHomeworks + hwByDate[dayIso].orEmpty())
+                            .distinctBy { it.id }
+                        val mergedGrades = (daySchedRes.data.inlineGrades + gradesByDate[dayIso].orEmpty())
+                            .distinctBy { it.id }
+                        dao.applyDayDiff(
+                            profileId = realId,
+                            dateIso = dayIso,
+                            incomingLessons = daySchedRes.data.lessons,
+                            incomingHomeworks = mergedHw,
+                            incomingGrades = mergedGrades,
+                            syncedAtEpochMs = now,
+                            source = if (eventCalWeek.isNotEmpty()) "EVENT_CALENDAR" else "REMOTE",
+                        )
+                    }
+                    is RemoteResult.Failure -> lastFailure = daySchedRes.message
+                    RemoteResult.Unauthorized -> lastFailure = "Сессия истекла — войдите снова"
+                    RemoteResult.NotConfigured -> lastFailure = "API не настроен"
+                }
+            }
+
+            recalculateAndSaveAverage(realId)
+
+            if (anyScheduleSuccess || hwList.isNotEmpty() || gradesList.isNotEmpty()) {
+                SyncOutcome.Updated(if (eventCalWeek.isNotEmpty()) "EVENT_CALENDAR" else "REMOTE")
+            } else {
+                SyncOutcome.OfflineFallback(lastFailure ?: "Данные за неделю не получены")
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        }
+    }
+
     suspend fun fetchCampusData(
         profileId: String,
         anchorDateIso: String = DateUtil.todayIso(),
@@ -291,6 +350,7 @@ class ScheduleRepository(
 
     companion object {
         const val PLACEHOLDER_PROFILE_ID = "mesh_real_user"
+        private const val SCHEDULE_SCHEMA_KEY = "schema_schedule_v3"
         private const val STALE_WINDOW_MS = 5 * 60 * 1000L
     }
 }

@@ -39,8 +39,8 @@ import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
@@ -151,7 +151,6 @@ fun ProfileScreen(
                     ActiveProfileHeroCard(
                         profile = profile,
                         hasToken = state.hasStoredToken,
-                        isDemo = state.isDemoMode,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
@@ -180,13 +179,28 @@ fun ProfileScreen(
 
             // Campus 2x2 quick action grid
             item(key = "campus_grid", contentType = "grid") {
+                val insideToday = state.attendance.firstOrNull()?.isInsideNow == true
+                val attendanceValue = when {
+                    insideToday -> "В школе"
+                    state.attendance.isNotEmpty() -> state.attendance.first().timeIn
+                    state.isCampusLoading -> "Загрузка…"
+                    else -> "Нет данных"
+                }
+                val menuValue = when {
+                    state.canteenMenu.isNotEmpty() -> "${state.canteenMenu.size} поз."
+                    state.isCampusLoading -> "Загрузка…"
+                    else -> "—"
+                }
                 CampusQuickGrid(
                     balanceRub = state.activeProfile?.moskvenokBalanceRub ?: 0,
+                    balanceLoaded = state.balanceLoadedFromServer,
+                    attendanceValue = attendanceValue,
+                    menuValue = menuValue,
                     unreadEvents = state.unreadEventsCount,
-                    isDemo = state.isDemoMode,
+                    totalEvents = state.events.size,
                     onAttendance = { viewModel.onIntent(ProfileUiIntent.OpenSheet(CampusSheetType.ATTENDANCE)) },
                     onMoskvenok = { viewModel.onIntent(ProfileUiIntent.OpenSheet(CampusSheetType.MOSKVENOK)) },
-                    onCanteen = { viewModel.onIntent(ProfileUiIntent.OpenSheet(CampusSheetType.MOSKVENOK)) },
+                    onCanteen = { viewModel.onIntent(ProfileUiIntent.OpenSheet(CampusSheetType.CANTEEN)) },
                     onEvents = { viewModel.onIntent(ProfileUiIntent.OpenSheet(CampusSheetType.EVENTS)) },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -218,15 +232,14 @@ fun ProfileScreen(
                         onClick = { viewModel.onIntent(ProfileUiIntent.OpenSheet(CampusSheetType.MANUAL_TOKEN)) },
                         testTag = "auth_manual_token_row",
                     )
-                    SettingsSwitchRow(
+                    SettingsActionRow(
                         index = 2,
                         count = 6,
-                        icon = Icons.Rounded.Shield,
-                        title = "Демо-режим",
-                        subtitle = if (state.isRemoteConfigured) "Локальный набор данных" else "Тестовые данные вместо реального аккаунта",
-                        checked = state.isDemoMode,
-                        onCheckedChange = { viewModel.onIntent(ProfileUiIntent.SetDemoMode(it)) },
-                        testTag = "demo_mode_switch",
+                        icon = Icons.Rounded.Refresh,
+                        title = "Обновить данные кампуса",
+                        subtitle = if (state.isCampusLoading) "Запрашиваем school.mos.ru…" else "Москвёнок, питание, турникеты и события",
+                        onClick = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
+                        testTag = "refresh_campus_row",
                     )
                     SettingsActionRow(
                         index = 3,
@@ -374,16 +387,38 @@ fun ProfileScreen(
         when (state.activeSheet) {
             CampusSheetType.ATTENDANCE -> AttendanceSheet(
                 items = state.attendance,
+                isLoading = state.isCampusLoading,
+                statusNote = state.campusStatusNote,
+                onRefresh = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
                 onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
             )
             CampusSheetType.MOSKVENOK -> MoskvenokSheet(
                 balanceRub = state.activeProfile?.moskvenokBalanceRub ?: 0,
+                balanceLoaded = state.balanceLoadedFromServer,
                 transactions = state.transactions,
                 menu = state.canteenMenu,
+                initialTab = 0,
+                isLoading = state.isCampusLoading,
+                statusNote = state.campusStatusNote,
+                onRefresh = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
+                onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
+            )
+            CampusSheetType.CANTEEN -> MoskvenokSheet(
+                balanceRub = state.activeProfile?.moskvenokBalanceRub ?: 0,
+                balanceLoaded = state.balanceLoadedFromServer,
+                transactions = state.transactions,
+                menu = state.canteenMenu,
+                initialTab = 1,
+                isLoading = state.isCampusLoading,
+                statusNote = state.campusStatusNote,
+                onRefresh = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
                 onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
             )
             CampusSheetType.EVENTS -> EventsCenterSheet(
                 events = state.events,
+                isLoading = state.isCampusLoading,
+                statusNote = state.campusStatusNote,
+                onRefresh = { viewModel.onIntent(ProfileUiIntent.RefreshCampus) },
                 onDismiss = { viewModel.onIntent(ProfileUiIntent.DismissSheet) },
             )
             CampusSheetType.MANUAL_TOKEN -> ManualTokenSheet(
@@ -408,7 +443,6 @@ fun ProfileScreen(
 private fun ActiveProfileHeroCard(
     profile: ProfileCardUi,
     hasToken: Boolean,
-    isDemo: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -462,7 +496,7 @@ private fun ActiveProfileHeroCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusChip(if (isDemo) "ДЕМО" else "ОНЛАЙН", semantic.liveAccent.copy(alpha = 0.2f), semantic.liveAccent)
+                    StatusChip("МЭШ ОНЛАЙН", semantic.liveAccent.copy(alpha = 0.2f), semantic.liveAccent)
                     StatusChip(
                         if (hasToken) "Keystore ✓" else "Без токена",
                         colors.surface.copy(alpha = 0.45f),
@@ -522,8 +556,11 @@ private fun ProfileSwitchChip(
 @Composable
 private fun CampusQuickGrid(
     balanceRub: Int,
+    balanceLoaded: Boolean,
+    attendanceValue: String,
+    menuValue: String,
     unreadEvents: Int,
-    isDemo: Boolean,
+    totalEvents: Int,
     onAttendance: () -> Unit,
     onMoskvenok: () -> Unit,
     onCanteen: () -> Unit,
@@ -535,7 +572,7 @@ private fun CampusQuickGrid(
             QuickTile(
                 icon = Icons.Rounded.AccountBalanceWallet,
                 title = "Москвёнок",
-                value = if (isDemo || balanceRub > 0) "$balanceRub ₽" else "—",
+                value = if (balanceLoaded) "$balanceRub ₽" else "—",
                 onClick = onMoskvenok,
                 testTag = "tile_moskvenok",
                 modifier = Modifier.weight(1f),
@@ -543,7 +580,7 @@ private fun CampusQuickGrid(
             QuickTile(
                 icon = Icons.Rounded.Badge,
                 title = "Посещаемость",
-                value = if (isDemo) "В школе" else "Нет данных",
+                value = attendanceValue,
                 onClick = onAttendance,
                 testTag = "tile_attendance",
                 modifier = Modifier.weight(1f),
@@ -553,7 +590,7 @@ private fun CampusQuickGrid(
             QuickTile(
                 icon = Icons.Rounded.Restaurant,
                 title = "Меню питания",
-                value = if (isDemo) "3 приёма" else "—",
+                value = menuValue,
                 onClick = onCanteen,
                 testTag = "tile_canteen",
                 modifier = Modifier.weight(1f),
@@ -561,7 +598,11 @@ private fun CampusQuickGrid(
             QuickTile(
                 icon = Icons.Rounded.Notifications,
                 title = "События",
-                value = if (unreadEvents > 0) "$unreadEvents новых" else "Нет новых",
+                value = when {
+                    unreadEvents > 0 -> "$unreadEvents новых"
+                    totalEvents > 0 -> "$totalEvents всего"
+                    else -> "Нет новых"
+                },
                 onClick = onEvents,
                 testTag = "tile_events",
                 modifier = Modifier.weight(1f),

@@ -22,6 +22,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -35,7 +36,8 @@ sealed interface RemoteResult<out T> {
 
 /**
  * Production OkHttp HTTP/2 client for real school.mos.ru endpoints.
- * Tries familyweb first and falls back cleanly to familymp if the gateway expects mobile subsystem.
+ * Properly sends singular `date=YYYY-MM-DD`, validates that returned date matches requested date,
+ * and supports the modern /api/eventcalendar/v1/api/events endpoint via contingent_guid.
  */
 class MeshRemoteDataSource(
     private val tokenProvider: suspend () -> String?,
@@ -44,6 +46,11 @@ class MeshRemoteDataSource(
 
     @Volatile
     private var cachedAccountProfileId: String? = null
+
+    @Volatile
+    private var cachedAccountRole: String = "student"
+
+    private val contingentGuidByStudentId = ConcurrentHashMap<String, String>()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
@@ -62,7 +69,10 @@ class MeshRemoteDataSource(
         )
         return when (result) {
             is RemoteResult.Success -> {
-                cachedAccountProfileId = MeshJsonParser.extractAccountProfileId(result.data)
+                val ctx = MeshJsonParser.extractAccountContext(result.data)
+                cachedAccountProfileId = ctx.accountProfileId
+                cachedAccountRole = ctx.role
+                contingentGuidByStudentId.putAll(ctx.contingentGuidByStudentId)
                 val profiles = MeshJsonParser.parseProfiles(result.data)
                 if (profiles.isEmpty()) {
                     RemoteResult.Failure("Профиль получен, но список учеников пуст")
@@ -76,40 +86,101 @@ class MeshRemoteDataSource(
         }
     }
 
+    private suspend fun ensureAccountContext() {
+        if (cachedAccountProfileId != null && contingentGuidByStudentId.isNotEmpty()) return
+        runCatching { fetchProfiles() }
+    }
+
+    /**
+     * Fetches a full week of real lessons in one call via eventcalendar/v1/api/events (preferred)
+     * when contingent_guid is available. Returns empty map if endpoint isn't available for this account.
+     */
+    suspend fun fetchWeekScheduleViaEventCalendar(
+        profileId: String,
+        weekDates: List<String>,
+    ): Map<String, MeshJsonParser.ParsedDaySchedule> {
+        if (weekDates.isEmpty()) return emptyMap()
+        ensureAccountContext()
+        val personId = contingentGuidByStudentId[profileId] ?: return emptyMap()
+        val query = mapOf(
+            "person_ids" to personId,
+            "begin_date" to weekDates.first(),
+            "end_date" to weekDates.last(),
+            "expand" to "marks,absence_reason_id,health_status,homework",
+        )
+        val res = executeWithFallback(
+            listOf(
+                Triple(MeshApiConfig.PATH_EVENT_CALENDAR, MeshApiConfig.SUBSYSTEM_WEB, query),
+                Triple(MeshApiConfig.PATH_EVENT_CALENDAR, MeshApiConfig.SUBSYSTEM_MOBILE, query),
+            ),
+        )
+        if (res !is RemoteResult.Success) return emptyMap()
+        val parsed = MeshJsonParser.parseScheduleForDates(res.data, profileId, weekDates)
+        return if (parsed.values.any { it.lessons.isNotEmpty() }) parsed else emptyMap()
+    }
+
     suspend fun fetchDaySchedule(
         profileId: String,
         dateIso: String,
     ): RemoteResult<MeshJsonParser.ParsedDaySchedule> {
-        val datesQuery = mapOf(
-            "student_id" to profileId,
-            "dates" to dateIso,
-        )
-        val rangeQuery = mapOf(
-            "student_id" to profileId,
-            "begin_date" to dateIso,
-            "end_date" to dateIso,
-        )
-        val candidates = listOf(
-            Triple(MeshApiConfig.PATH_SCHEDULE, MeshApiConfig.SUBSYSTEM_WEB, datesQuery),
-            Triple(MeshApiConfig.PATH_SCHEDULE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, datesQuery),
-            Triple(MeshApiConfig.PATH_SCHEDULE_SHORT, MeshApiConfig.SUBSYSTEM_WEB, datesQuery),
-            Triple(MeshApiConfig.PATH_SCHEDULE, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery),
-        )
+        ensureAccountContext()
+
+        // CRITICAL: school.mos.ru/api/family/web/v1/schedule expects singular `date=YYYY-MM-DD`!
+        val singularDateQuery = mapOf("student_id" to profileId, "date" to dateIso)
+        val pluralDatesQuery = mapOf("student_id" to profileId, "dates" to dateIso)
+        val beginEndQuery = mapOf("student_id" to profileId, "begin_date" to dateIso, "end_date" to dateIso)
+        val fromToQuery = mapOf("student_id" to profileId, "from" to dateIso, "to" to dateIso)
+
+        val candidates = ArrayList<Triple<String, String, Map<String, String>>>()
+
+        // 1) Modern eventcalendar API if we have contingent_guid (returns exact day with marks & homework!)
+        contingentGuidByStudentId[profileId]?.let { guid ->
+            val calQuery = mapOf(
+                "person_ids" to guid,
+                "begin_date" to dateIso,
+                "end_date" to dateIso,
+                "expand" to "marks,absence_reason_id,health_status,homework",
+            )
+            candidates += Triple(MeshApiConfig.PATH_EVENT_CALENDAR, MeshApiConfig.SUBSYSTEM_WEB, calQuery)
+        }
+
+        // 2) Standard familyweb/familymp endpoints with singular `date` FIRST
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE, MeshApiConfig.SUBSYSTEM_WEB, singularDateQuery)
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, singularDateQuery)
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE_SHORT, MeshApiConfig.SUBSYSTEM_WEB, pluralDatesQuery)
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE, MeshApiConfig.SUBSYSTEM_WEB, pluralDatesQuery)
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, pluralDatesQuery)
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE, MeshApiConfig.SUBSYSTEM_WEB, beginEndQuery)
+        candidates += Triple(MeshApiConfig.PATH_SCHEDULE_MOBILE, MeshApiConfig.SUBSYSTEM_MOBILE, fromToQuery)
+
+        var firstMatchedEmpty: MeshJsonParser.ParsedDaySchedule? = null
         var lastError: RemoteResult<String>? = null
+
         for ((path, sub, q) in candidates) {
             when (val res = executeGet(path, sub, q)) {
                 is RemoteResult.Success -> {
                     val parsed = MeshJsonParser.parseScheduleDay(res.data, profileId, dateIso)
-                    if (parsed.lessons.isNotEmpty() || lastError == null) {
+                    if (parsed.hadDateMismatch) {
+                        // Server ignored our date parameter and returned another day — keep trying!
+                        lastError = RemoteResult.Failure("Сервер вернул дату ${parsed.responseDateIso} вместо $dateIso")
+                        continue
+                    }
+                    if (parsed.lessons.isNotEmpty()) {
                         return RemoteResult.Success(parsed)
                     }
-                    lastError = res
+                    if (firstMatchedEmpty == null) {
+                        firstMatchedEmpty = parsed
+                    }
                 }
                 is RemoteResult.Unauthorized -> {
                     if (lastError == null) lastError = res
                 }
                 else -> lastError = res
             }
+        }
+
+        if (firstMatchedEmpty != null) {
+            return RemoteResult.Success(firstMatchedEmpty)
         }
         return when (val finalRes = lastError ?: RemoteResult.Failure("Нет ответа от расписания")) {
             is RemoteResult.Success -> RemoteResult.Success(MeshJsonParser.parseScheduleDay(finalRes.data, profileId, dateIso))
@@ -208,7 +279,6 @@ class MeshRemoteDataSource(
         var anySuccess = false
         var lastErr: String? = null
 
-        // 1) Balance + daily breakdown via days_balance_info
         val daysRes = executeWithFallback(
             listOf(
                 Triple(MeshApiConfig.PATH_DAYS_BALANCE_INFO, MeshApiConfig.SUBSYSTEM_WEB, rangeQuery),
@@ -225,7 +295,6 @@ class MeshRemoteDataSource(
             lastErr = daysRes.message
         }
 
-        // 2) Dedicated billing balance endpoint if not found yet
         if (bestBalance == null) {
             val balRes = executeWithFallback(
                 listOf(
@@ -243,7 +312,6 @@ class MeshRemoteDataSource(
             }
         }
 
-        // 3) Dedicated operations / transactions history
         if (txAccum.isEmpty()) {
             val opsRes = executeWithFallback(
                 listOf(
@@ -307,8 +375,9 @@ class MeshRemoteDataSource(
         dateIso: String,
     ): RemoteResult<List<SchoolEventUi>> {
         val idQuery = mapOf("student_id" to profileId)
+        val personId = contingentGuidByStudentId[profileId] ?: profileId
         val calQuery = mapOf(
-            "person_ids" to profileId,
+            "person_ids" to personId,
             "begin_date" to DateUtil.addDays(dateIso, -7),
             "end_date" to DateUtil.addDays(dateIso, 7),
         )
@@ -341,6 +410,7 @@ class MeshRemoteDataSource(
         profileId: String,
         anchorDateIso: String,
     ): CampusSnapshot = coroutineScope {
+        ensureAccountContext()
         val visitsFrom = DateUtil.addDays(anchorDateIso, -14)
         val billingFrom = DateUtil.addDays(anchorDateIso, -30)
 
@@ -404,6 +474,7 @@ class MeshRemoteDataSource(
             .url(builder.build())
             .header(MeshApiConfig.HEADER_ACCEPT, "application/json")
             .header(MeshApiConfig.HEADER_MES_SUBSYSTEM, subsystem)
+            .header("X-Mes-Role", cachedAccountRole)
             .get()
 
         if (token != null) {
